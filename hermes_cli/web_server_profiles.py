@@ -308,7 +308,7 @@ def _plugin_terminal_backend_rows() -> list[dict[str, str]]:
 
 
 # Token / cost analytics helpers.
-_AUX_COUNTERS = ("input_tokens", "output_tokens", "estimated_cost", "api_calls")
+_AUX_COUNTERS = ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens", "estimated_cost", "api_calls")
 
 
 def _token_volume(row: dict[str, Any]) -> Any:
@@ -330,6 +330,7 @@ def _aux_usage_rows(db, cutoff: float) -> list[dict[str, Any]]:
                    SUM(u.input_tokens) as input_tokens,
                    SUM(u.output_tokens) as output_tokens,
                    SUM(u.cache_read_tokens) as cache_read_tokens,
+                   SUM(u.cache_write_tokens) as cache_write_tokens,
                    SUM(u.reasoning_tokens) as reasoning_tokens,
                    COALESCE(SUM(u.estimated_cost_usd), 0) as estimated_cost,
                    COUNT(DISTINCT u.session_id) as sessions,
@@ -357,6 +358,7 @@ def _merge_aux_into_by_model(
     for aux in aux_rows:
         model = aux.get("model") or "unknown"
         target = merged.setdefault(model, {"model": model, "input_tokens": 0, "output_tokens": 0,
+                                           "cache_read_tokens": 0, "cache_write_tokens": 0,
                                            "estimated_cost": 0, "sessions": 0, "api_calls": 0})
         for key in _AUX_COUNTERS:
             target[key] = (target.get(key) or 0) + (aux.get(key) or 0)
@@ -371,6 +373,7 @@ def _aux_task_summary(aux_rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     for aux in aux_rows:
         task = aux.get("task") or ""
         d = by_task.setdefault(task, {"task": task, "input_tokens": 0, "output_tokens": 0,
+                                      "cache_read_tokens": 0, "cache_write_tokens": 0,
                                       "estimated_cost": 0, "api_calls": 0, "models": []})
         for key in _AUX_COUNTERS:
             d[key] += aux.get(key) or 0

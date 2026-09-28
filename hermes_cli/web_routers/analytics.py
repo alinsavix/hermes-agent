@@ -94,6 +94,7 @@ def _get_usage_analytics(days: int = 30, profile: Optional[str] = None):
                    SUM(input_tokens) as input_tokens,
                    SUM(output_tokens) as output_tokens,
                    SUM(cache_read_tokens) as cache_read_tokens,
+                   SUM(cache_write_tokens) as cache_write_tokens,
                    SUM(reasoning_tokens) as reasoning_tokens,
                    COALESCE(SUM(estimated_cost_usd), 0) as estimated_cost,
                    COALESCE(SUM(actual_cost_usd), 0) as actual_cost,
@@ -107,6 +108,8 @@ def _get_usage_analytics(days: int = 30, profile: Optional[str] = None):
             SELECT model,
                    SUM(input_tokens) as input_tokens,
                    SUM(output_tokens) as output_tokens,
+                   SUM(cache_read_tokens) as cache_read_tokens,
+                   SUM(cache_write_tokens) as cache_write_tokens,
                    COALESCE(SUM(estimated_cost_usd), 0) as estimated_cost,
                    COUNT(*) as sessions,
                    SUM(COALESCE(api_call_count, 0)) as api_calls
@@ -125,6 +128,7 @@ def _get_usage_analytics(days: int = 30, profile: Optional[str] = None):
             SELECT SUM(input_tokens) as total_input,
                    SUM(output_tokens) as total_output,
                    SUM(cache_read_tokens) as total_cache_read,
+                   SUM(cache_write_tokens) as total_cache_write,
                    SUM(reasoning_tokens) as total_reasoning,
                    COALESCE(SUM(estimated_cost_usd), 0) as total_estimated_cost,
                    COALESCE(SUM(actual_cost_usd), 0) as total_actual_cost,
@@ -132,6 +136,10 @@ def _get_usage_analytics(days: int = 30, profile: Optional[str] = None):
                    SUM(COALESCE(api_call_count, 0)) as total_api_calls
             FROM sessions WHERE started_at > ?
         """, cutoff)[0]
+        totals["total_prompt_input"] = sum(
+            totals.get(key) or 0
+            for key in ("total_input", "total_cache_read", "total_cache_write")
+        )
         usage = InsightsEngine(db).get_usage_breakdown(days=days)
 
         return {
@@ -161,7 +169,7 @@ async def get_usage_analytics(
 
 
 _USAGE_KEYS = (
-    "input_tokens", "output_tokens", "cache_read_tokens", "reasoning_tokens",
+    "input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens", "reasoning_tokens",
     "estimated_cost", "actual_cost", "api_calls", "tool_calls",
 )
 
@@ -226,7 +234,7 @@ def _model_capabilities(provider: str, model_name: str) -> dict:
 
 
 _AUX_SUMMED_KEYS = (
-    "input_tokens", "output_tokens", "cache_read_tokens", "reasoning_tokens", "estimated_cost", "api_calls",
+    "input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens", "reasoning_tokens", "estimated_cost", "api_calls",
 )
 
 
@@ -269,7 +277,7 @@ def _merge_aux_into_rows(raw_rows: list[dict[str, Any]], aux_rows: list[dict[str
 
 
 _MODEL_CARD_KEYS = (
-    "input_tokens", "output_tokens", "cache_read_tokens", "reasoning_tokens",
+    "input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens", "reasoning_tokens",
     "estimated_cost", "actual_cost", "sessions", "api_calls", "tool_calls",
     "last_used_at", "avg_tokens_per_session",
 )
@@ -325,6 +333,7 @@ def _get_models_analytics(days: int = 30, profile: Optional[str] = None):
                        SUM(u.input_tokens) as input_tokens,
                        SUM(u.output_tokens) as output_tokens,
                        SUM(u.cache_read_tokens) as cache_read_tokens,
+                       SUM(u.cache_write_tokens) as cache_write_tokens,
                        SUM(u.reasoning_tokens) as reasoning_tokens,
                        COALESCE(SUM(u.estimated_cost_usd), 0) as estimated_cost,
                        COALESCE(SUM(u.actual_cost_usd), 0) as actual_cost,
@@ -351,6 +360,7 @@ def _get_models_analytics(days: int = 30, profile: Optional[str] = None):
                        SUM(input_tokens) as input_tokens,
                        SUM(output_tokens) as output_tokens,
                        SUM(cache_read_tokens) as cache_read_tokens,
+                       SUM(cache_write_tokens) as cache_write_tokens,
                        SUM(reasoning_tokens) as reasoning_tokens,
                        COALESCE(SUM(estimated_cost_usd), 0) as estimated_cost,
                        COALESCE(SUM(actual_cost_usd), 0) as actual_cost,
@@ -395,6 +405,7 @@ def _get_models_analytics(days: int = 30, profile: Optional[str] = None):
             SELECT SUM(input_tokens) as total_input,
                    SUM(output_tokens) as total_output,
                    SUM(cache_read_tokens) as total_cache_read,
+                   SUM(cache_write_tokens) as total_cache_write,
                    SUM(reasoning_tokens) as total_reasoning,
                    COALESCE(SUM(estimated_cost_usd), 0) as total_estimated_cost,
                    COALESCE(SUM(actual_cost_usd), 0) as total_actual_cost,
@@ -402,6 +413,10 @@ def _get_models_analytics(days: int = 30, profile: Optional[str] = None):
                    SUM(COALESCE(api_call_count, 0)) as total_api_calls
             FROM sessions WHERE started_at > ? AND model IS NOT NULL AND model != ''
         """, cutoff)[0]
+        totals["total_prompt_input"] = sum(
+            totals.get(key) or 0
+            for key in ("total_input", "total_cache_read", "total_cache_write")
+        )
         # Counted over the same merged row set the cards come from, so a model
         # reached only through auxiliary usage is in the header as well as on
         # the page (#89631).
