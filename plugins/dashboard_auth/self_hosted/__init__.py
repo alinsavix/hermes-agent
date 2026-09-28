@@ -118,8 +118,13 @@ class SelfHostedOIDCProvider(JwtOAuthProvider):
         # Validate the redirect before discovery so a bad redirect_uri surfaces even when the IDP is unreachable.
         validate_redirect_uri(redirect_uri)
         disco = self._get_discovery()
+        extra_params = (
+            {"access_type": "offline", "prompt": "consent"}
+            if self._issuer == "https://accounts.google.com" else None
+        )
         return pkce_login_start(
-            disco["authorization_endpoint"], client_id=self._client_id, scope=self._scopes, redirect_uri=redirect_uri)
+            disco["authorization_endpoint"], client_id=self._client_id, scope=self._scopes,
+            redirect_uri=redirect_uri, extra_params=extra_params)
 
     def revoke_session(self, *, refresh_token: str) -> None:
         # Best-effort RFC 7009 revocation when the IDP advertises an endpoint.

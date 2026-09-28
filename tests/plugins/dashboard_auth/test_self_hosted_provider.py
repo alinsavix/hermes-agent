@@ -450,6 +450,28 @@ class TestStartLogin:
         assert "state" in params
         assert "code_challenge" in params
 
+    def test_google_login_requests_offline_access_and_consent(self):
+        provider = oidc_plugin.SelfHostedOIDCProvider(
+            issuer="https://accounts.google.com", client_id=_CLIENT_ID,
+        )
+        provider._get_discovery = lambda: {
+            "authorization_endpoint": "https://accounts.google.com/o/oauth2/v2/auth",
+        }
+        result = provider.start_login(
+            redirect_uri="https://hermes.example/auth/callback"
+        )
+        params = dict(urllib.parse.parse_qsl(urllib.parse.urlparse(result.redirect_url).query))
+        assert params["access_type"] == "offline"
+        assert params["prompt"] == "consent"
+
+    def test_non_google_login_has_no_google_specific_parameters(self, provider):
+        result = provider.start_login(
+            redirect_uri="https://hermes.example/auth/callback"
+        )
+        params = dict(urllib.parse.parse_qsl(urllib.parse.urlparse(result.redirect_url).query))
+        assert "access_type" not in params
+        assert "prompt" not in params
+
 
     def test_state_in_cookie_matches_url(self, provider):
         result = provider.start_login(
