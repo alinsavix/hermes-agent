@@ -2162,6 +2162,8 @@ export interface AnalyticsModelEntry {
   model: string;
   input_tokens: number;
   output_tokens: number;
+  cache_read_tokens: number;
+  cache_write_tokens: number;
   estimated_cost: number;
   sessions: number;
   api_calls: number;
@@ -2190,6 +2192,8 @@ export interface AnalyticsResponse {
     total_input: number;
     total_output: number;
     total_cache_read: number;
+    total_cache_write: number;
+    total_prompt_input: number;
     total_reasoning: number;
     total_estimated_cost: number;
     total_actual_cost: number;
