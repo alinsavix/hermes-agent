@@ -2995,6 +2995,8 @@ class TestNewEndpoints:
                 "skills-analytics-test",
                 input_tokens=120,
                 output_tokens=45,
+                cache_read_tokens=30,
+                cache_write_tokens=15,
             )
             db.append_message(
                 "skills-analytics-test",
@@ -3022,6 +3024,11 @@ class TestNewEndpoints:
         assert resp.status_code == 200
 
         data = resp.json()
+        assert data["totals"]["total_cache_write"] >= 15
+        assert data["totals"]["total_prompt_input"] == sum(
+            data["totals"][key]
+            for key in ("total_input", "total_cache_read", "total_cache_write")
+        )
         assert data["skills"]["summary"] == {
             "total_skill_loads": 1,
             "total_skill_edits": 1,
