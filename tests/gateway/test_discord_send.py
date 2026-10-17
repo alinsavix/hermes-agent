@@ -83,6 +83,23 @@ async def test_send_rejects_whitespace_and_records_failed_final_reply(
     assert "Dropped empty message to chat=555" in caplog.text
 
 
+@pytest.mark.asyncio
+async def test_send_suppresses_embeds_when_link_preview_config_is_enabled():
+    adapter = DiscordAdapter(
+        PlatformConfig(enabled=True, token="***", extra={"suppress_link_previews": True})
+    )
+    channel = SimpleNamespace(send=AsyncMock(return_value=SimpleNamespace(id=1001)))
+    adapter._client = SimpleNamespace(
+        get_channel=lambda _chat_id: channel,
+        fetch_channel=AsyncMock(),
+    )
+
+    result = await adapter.send("555", "https://example.com")
+
+    assert result.success is True
+    assert channel.send.await_args.kwargs["suppress_embeds"] is True
+
+
 def _voice_adapter(reference_obj, *, native_result=None, native_error=None):
     adapter = DiscordAdapter(PlatformConfig(enabled=True, token="***"))
     ref_msg = SimpleNamespace(id=99, to_reference=MagicMock(return_value=reference_obj))

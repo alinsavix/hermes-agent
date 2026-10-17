@@ -1301,6 +1301,10 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordAuthorizationMixin, DiscordMe
         # Reply threading mode: "off", "first" (default; first chunk only), "all" (every chunk).
         self._reply_to_mode: str = getattr(config, 'reply_to_mode', 'first') or 'first'
         self._slash_commands: bool = self.config.extra.get("slash_commands", True)
+        # Discord's native SUPPRESS_EMBEDS flag prevents URL unfurls without mutating the response text.
+        self._suppress_link_previews: bool = bool(
+            self.config.extra.get("suppress_link_previews", False)
+        )
         # Bot's last message ID per channel: lets history backfill skip the full channel.history() scan.
         self._last_self_message_id: dict[str, str] = {}
         # Bot-authored lifecycle/status message IDs that must not bound history after restart.
@@ -3279,6 +3283,8 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordAuthorizationMixin, DiscordMe
                     send_kwargs = {"content": chunk, "reference": chunk_reference}
                     if is_silent:
                         send_kwargs["silent"] = True
+                    if self._suppress_link_previews:
+                        send_kwargs["suppress_embeds"] = True
                     msg = await channel.send(**send_kwargs)
                 except Exception as e:
                     if chunk_reference is not None and self._is_reply_reference_rejected(e):
@@ -3290,6 +3296,8 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordAuthorizationMixin, DiscordMe
                         retry_kwargs = {"content": chunk, "reference": None}
                         if is_silent:
                             retry_kwargs["silent"] = True
+                        if self._suppress_link_previews:
+                            retry_kwargs["suppress_embeds"] = True
                         msg = await channel.send(**retry_kwargs)
                     else:
                         raise
@@ -3337,7 +3345,10 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordAuthorizationMixin, DiscordMe
         thread_name = _derive_forum_thread_name(content)
         starter_content = chunks[0] if chunks else thread_name
         try:
-            thread = await forum_channel.create_thread(name=thread_name, content=starter_content)
+            create_kwargs: dict[str, Any] = {"name": thread_name, "content": starter_content}
+            if self._suppress_link_previews:
+                create_kwargs["suppress_embeds"] = True
+            thread = await forum_channel.create_thread(**create_kwargs)
         except Exception as e:
             logger.error("[%s] Failed to create forum thread in %s: %s", self.name, forum_channel.id, e)
             return SendResult(success=False, error=f"Forum thread creation failed: {e}")
@@ -3346,7 +3357,10 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordAuthorizationMixin, DiscordMe
         warnings: list[str] = []
         for chunk in chunks[1:]:
             try:
-                msg = await thread_channel.send(content=chunk)
+                send_kwargs: dict[str, Any] = {"content": chunk}
+                if self._suppress_link_previews:
+                    send_kwargs["suppress_embeds"] = True
+                msg = await thread_channel.send(**send_kwargs)
                 message_ids.append(str(msg.id))
             except Exception as e:
                 warning = f"Failed to send follow-up chunk to forum thread {thread_id}: {e}"
@@ -3371,6 +3385,8 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordAuthorizationMixin, DiscordMe
                     hint = getattr(files[0], "filename", "") or ""
             thread_name = _derive_forum_thread_name(hint) if hint.strip() else t("platform.discord.forum.default_title")
         kwargs: dict[str, Any] = {"name": thread_name}
+        if self._suppress_link_previews:
+            kwargs["suppress_embeds"] = True
         if content:
             kwargs["content"] = content
         if file is not None:
@@ -3449,7 +3465,10 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordAuthorizationMixin, DiscordMe
                 # Content shrank under the cap: clear saturation state so dedup can't mask a real edit.
                 self._last_overflow_preview.pop(_preview_key, None)
             try:
-                await msg.edit(content=formatted)
+                edit_kwargs: dict[str, Any] = {"content": formatted}
+                if self._suppress_link_previews:
+                    edit_kwargs["suppress"] = True
+                await msg.edit(**edit_kwargs)
                 if _saturated_preview:
                     self._last_overflow_preview[_preview_key] = formatted
             except Exception as edit_err:
@@ -3461,7 +3480,10 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordAuthorizationMixin, DiscordMe
                     if self._last_overflow_preview.get(_preview_key) == truncated:
                         # Saturated-preview dedup (see pre-flight path above).
                         return SendResult(success=True, message_id=message_id)
-                    await msg.edit(content=truncated)
+                    edit_kwargs: dict[str, Any] = {"content": truncated}
+                    if self._suppress_link_previews:
+                        edit_kwargs["suppress"] = True
+                    await msg.edit(**edit_kwargs)
                     self._last_overflow_preview[_preview_key] = truncated
                 else:
                     raise
@@ -3501,10 +3523,16 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordAuthorizationMixin, DiscordMe
         chunks = self.truncate_message(formatted, self.MAX_MESSAGE_LENGTH)
         if len(chunks) <= 1:
             # Defensive: pre-flight should guarantee >1 chunk; otherwise edit normally.
-            await msg.edit(content=chunks[0] if chunks else formatted)
+            edit_kwargs: dict[str, Any] = {"content": chunks[0] if chunks else formatted}
+            if self._suppress_link_previews:
+                edit_kwargs["suppress"] = True
+            await msg.edit(**edit_kwargs)
             return SendResult(success=True, message_id=message_id)
         try:
-            await msg.edit(content=chunks[0])
+            edit_kwargs: dict[str, Any] = {"content": chunks[0]}
+            if self._suppress_link_previews:
+                edit_kwargs["suppress"] = True
+            await msg.edit(**edit_kwargs)
         except Exception as e:
             logger.error(
                 "[%s] Overflow split: first-chunk edit failed: %s", self.name, e, exc_info=True,
@@ -3524,7 +3552,10 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordAuthorizationMixin, DiscordMe
                 # Prior message without to_reference (duck-typed): build the reference from ids.
                 reference = self._message_reference_from_ids(prev_msg.id, channel)
             try:
-                sent = await channel.send(content=chunk, reference=reference)
+                send_kwargs = {"content": chunk, "reference": reference}
+                if self._suppress_link_previews:
+                    send_kwargs["suppress_embeds"] = True
+                sent = await channel.send(**send_kwargs)
             except Exception as send_err:
                 # Drop the reply anchor and retry once: deleted anchor (10008) / system message (50035).
                 logger.warning(
@@ -3532,7 +3563,10 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordAuthorizationMixin, DiscordMe
                     self.name, send_err,
                 )
                 try:
-                    sent = await channel.send(content=chunk, reference=None)
+                    retry_kwargs = {"content": chunk, "reference": None}
+                    if self._suppress_link_previews:
+                        retry_kwargs["suppress_embeds"] = True
+                    sent = await channel.send(**retry_kwargs)
                 except Exception as retry_err:
                     logger.warning(
                         "[%s] Overflow split: stopped at %d/%d chunks delivered: %s",
@@ -5631,6 +5665,8 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordAuthorizationMixin, DiscordMe
         try:
             channel = await self._resolve_channel(_prompt_target_id(chat_id, metadata))
             send_kwargs, view = build(channel)
+            if self._suppress_link_previews:
+                send_kwargs.setdefault("suppress_embeds", True)
             if view is not None:
                 view.live_auth, view.answer_extra = self._component_live_auth, getattr(self.config, "extra", None) or {}
                 view.current_gates = self._current_gate_sets
