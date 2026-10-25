@@ -1521,6 +1521,7 @@ class TestLaunchdPlistRespawnGovernance:
 
         plist = generate_launchd_plist()
         assert "<key>ThrottleInterval</key>" in plist
+        assert "<key>ThrottleInterval</key>\n    <integer>15</integer>" in plist
         assert "<key>ExitTimeOut</key>" in plist
         assert "<key>KeepAlive</key>" in plist
 
