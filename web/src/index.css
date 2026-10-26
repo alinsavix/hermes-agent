@@ -95,6 +95,7 @@ html {
   font-size: var(--theme-base-size);
   line-height: var(--theme-line-height);
   letter-spacing: var(--theme-letter-spacing);
+  font-variant-numeric: lining-nums;
   height: 100dvh;
   max-height: 100dvh;
   overflow: hidden;
