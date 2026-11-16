@@ -1405,6 +1405,10 @@ def _classify_400(c: _Ctx) -> Verdict:
     ) or (
         # Azure Foundry (gpt-6-astra) rejects replayed reasoning from several prior responses this way (#105369).
         "conflicting authenticated continuation identities" in msg
+    ) or (
+        # Copilot binds encrypted Responses reasoning to the connection that minted it and returns
+        # this otherwise-unlabelled 400 after a reconnect or load-balancer move.
+        c.provider_slug == "copilot" and "input item does not belong to this connection" in msg
     ):
         return _V_INVALID_ENCRYPTED
     # Route rejecting a reasoning disable: a reasoning-mandatory route (GLM-5.3 on Nous Portal /
