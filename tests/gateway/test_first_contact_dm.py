@@ -1,5 +1,7 @@
 """A messaging gateway's first-ever DM carries the baseline profile-build offer."""
 
+from types import SimpleNamespace
+from typing import cast
 from unittest.mock import AsyncMock
 
 import hermes_yaml as yaml
@@ -37,3 +39,18 @@ async def test_first_dm_gets_the_profile_build_offer_once(tmp_path, monkeypatch)
     assert len(second) == 1 and second[0] != first[0]
     seen = yaml.safe_load((tmp_path / "config.yaml").read_text(encoding="utf-8"))["onboarding"]["seen"]
     assert seen[PROFILE_BUILD_FLAG] is True
+
+
+@pytest.mark.asyncio
+async def test_platform_without_home_delivery_skips_home_channel_onboarding(tmp_path, monkeypatch):
+    runner = _runner(tmp_path, monkeypatch)
+    voice_platform = cast(Platform, SimpleNamespace(value="test_voice"))
+    source = SessionSource(platform=voice_platform, chat_id="voice", user_id="voice", chat_type="dm")
+    monkeypatch.setattr(
+        "gateway.platform_registry.platform_registry.get",
+        lambda name: SimpleNamespace(cron_deliver_env_var="") if name == "test_voice" else None,
+    )
+
+    await runner._hmwa_first_contact_notes(source, [], [])
+
+    cast(AsyncMock, runner._deliver_platform_notice).assert_not_awaited()
