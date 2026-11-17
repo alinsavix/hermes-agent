@@ -29,6 +29,27 @@ def test_install_runtime_selection_is_scoped_and_read_only(tmp_path, monkeypatch
     assert runtime_paths.selected_venv(first) == generation
 
 
+def test_isolated_home_ignores_adjacent_payload_manifest(tmp_path, monkeypatch):
+    """A test/profile home must not adopt an install beside another home."""
+    from pm import environments as runtime_paths
+
+    payload = tmp_path / "operator-home"
+    repo = payload / "hermes-agent"
+    project_venv = repo / ".venv"
+    shipped_venv = payload / "venv"
+    project_venv.mkdir(parents=True)
+    shipped_venv.mkdir()
+    (payload / "manifest.json").write_text(json.dumps({
+        "repo": "hermes-agent",
+        "venv": "venv",
+        "store": "tools",
+        "runtime": {"commands": {"hermes": "bin/hermes"}},
+    }), encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "isolated-home"))
+
+    assert runtime_paths.selected_venv(repo) == project_venv
+
+
 def test_boot_uses_one_selected_dependency_tree_in_fresh_process(tmp_path, monkeypatch):
     import os
     import subprocess

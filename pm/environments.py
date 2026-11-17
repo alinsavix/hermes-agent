@@ -186,6 +186,8 @@ def _payload_path(payload_root: Path, relative: str, what: str) -> Path:
 def payload_venv(project_root: Path) -> Path | None:
     """The environment a sealed payload ships with its tree, or ``None``."""
     root = Path(project_root).resolve()
+    if dependency_home_root().resolve() != root.parent:
+        return None
     payload = _payload_manifest(root)
     venv = payload[0].get("venv") if payload else None
     return _payload_path(payload[1], venv, "environment") if venv else None
@@ -231,6 +233,8 @@ def store_root(project_root: Path, *, honor_runtime_override: bool = True) -> Pa
         if override:
             return Path(override).resolve()
     root = Path(project_root).resolve()
+    if dependency_home_root().resolve() != root.parent:
+        return dependency_home_root() / "tools"
     payload = _payload_manifest(root)
     store = payload[0].get("store") if payload else None
     if store:
