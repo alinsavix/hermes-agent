@@ -1069,6 +1069,10 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
             _status_thread_metadata = self._thread_metadata_for_progress(
                 source, event_message_id, _progress_thread_id, _relay_prospective_thread_id,
             )
+        _status_thread_metadata = _non_conversational_metadata(
+            _status_thread_metadata,
+            platform=source.platform,
+        )
         return _progress_metadata, _progress_reply_to, _status_thread_metadata
 
     async def _run_agent_write_tool_log(self, log_queue: Any) -> None:

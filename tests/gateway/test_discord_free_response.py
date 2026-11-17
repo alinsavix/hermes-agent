@@ -402,6 +402,29 @@ async def test_discord_free_response_auto_thread_opt_in(adapter, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_discord_auto_thread_channels_limits_thread_creation(adapter, monkeypatch):
+    """A configured auto-thread allowlist leaves all other channels inline."""
+    monkeypatch.setenv("DISCORD_REQUIRE_MENTION", "false")
+    monkeypatch.setenv("DISCORD_FREE_RESPONSE_CHANNELS", "789")
+    monkeypatch.setenv("DISCORD_FREE_RESPONSE_AUTO_THREAD", "true")
+    monkeypatch.setenv("DISCORD_AUTO_THREAD_CHANNELS", "789")
+    monkeypatch.delenv("DISCORD_AUTO_THREAD", raising=False)
+
+    adapter._auto_create_thread = AsyncMock(return_value=FakeThread(channel_id=456, name="allowed"))
+    allowed = make_message(channel=FakeTextChannel(channel_id=789), content="thread this one")
+    await adapter._handle_message(allowed)
+    adapter._auto_create_thread.assert_awaited_once_with(allowed)
+
+    adapter._auto_create_thread.reset_mock()
+    adapter.handle_message.reset_mock()
+    await adapter._handle_message(
+        make_message(channel=FakeTextChannel(channel_id=790), content="keep this inline"),
+    )
+    adapter._auto_create_thread.assert_not_awaited()
+    assert adapter.handle_message.await_args.args[0].source.chat_type == "group"
+
+
+@pytest.mark.asyncio
 async def test_discord_no_thread_channels_wins_over_free_response_auto_thread(adapter, monkeypatch):
     """An explicit ``no_thread_channels`` listing still forces inline replies with the opt-in on."""
     monkeypatch.setenv("DISCORD_REQUIRE_MENTION", "true")
@@ -482,6 +505,17 @@ def test_discord_free_response_auto_thread_yaml_bridge(adapter, monkeypatch):
     assert os.environ["DISCORD_FREE_RESPONSE_AUTO_THREAD"] == "true"
     adapter.config.extra["free_response_auto_thread"] = True
     assert adapter._discord_free_response_auto_thread() is True
+
+
+def test_discord_auto_thread_channels_yaml_bridge(monkeypatch):
+    """config.yaml discord.auto_thread_channels reaches the gate's env bridge."""
+    monkeypatch.delenv("DISCORD_AUTO_THREAD_CHANNELS", raising=False)
+
+    seeded = discord_platform._apply_yaml_config({}, {"auto_thread_channels": ["789", "456"]})
+
+    assert seeded is not None and seeded["auto_thread_channels"] == "789,456"
+    assert os.environ["DISCORD_AUTO_THREAD_CHANNELS"] == "789,456"
+    assert "DISCORD_AUTO_THREAD_CHANNELS" in discord_platform._GATE_ENV_KEYS
 
 
 @pytest.mark.asyncio

@@ -25,6 +25,7 @@ import tempfile
 import threading
 import time
 import traceback
+import uuid
 from collections import defaultdict
 from contextlib import nullcontext, suppress
 from typing import Callable, Dict, List, Optional, Any, Tuple
@@ -69,6 +70,11 @@ def _format_discord_markdown_link(label: str, url: str) -> str:
     escaped_label = _DISCORD_MARKDOWN_LINK_LABEL_RE.sub(r"\\\1", label)
     escaped_url = quote(url, safe=":/?#[]@!$&'*+,;=%")
     return f"[{escaped_label}](<{escaped_url}>)"
+
+
+def _bookmark_reaction_revision(message_id: str, user_id: str) -> str:
+    """Give each bookmark reaction a fresh admission identity without moving its reply anchor."""
+    return f"bookmark:{message_id}:{user_id}:{uuid.uuid4().hex}"
 
 
 class _Snowflake:
@@ -555,7 +561,8 @@ def _clean_discord_id(entry: str) -> str:
 # propagates) and falls back to os.getenv only outside multiplex.
 _GATE_ENV_KEYS = (
     "DISCORD_ALLOWED_USERS", "DISCORD_ALLOWED_ROLES", "DISCORD_ALLOWED_CHANNELS",
-    "DISCORD_IGNORED_CHANNELS", "DISCORD_NO_THREAD_CHANNELS", "DISCORD_FREE_RESPONSE_CHANNELS",
+    "DISCORD_IGNORED_CHANNELS", "DISCORD_NO_THREAD_CHANNELS", "DISCORD_AUTO_THREAD_CHANNELS",
+    "DISCORD_FREE_RESPONSE_CHANNELS",
     "DISCORD_MISSED_MESSAGE_BACKFILL_CHANNELS", "DISCORD_ALLOW_ALL_USERS", "DISCORD_ALLOW_BOTS",
     "GATEWAY_ALLOW_ALL_USERS", "GATEWAY_ALLOWED_USERS",
 )
@@ -1428,6 +1435,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordAuthorizationMixin, DiscordMe
                 self._allowed_user_ids, self._allowed_role_ids,
             )
             intents.voice_states = True
+            intents.reactions = True
             # Resolve proxy (DISCORD_PROXY > generic env vars > macOS system proxy)
             from gateway.platforms.base import proxy_kwargs_for_bot, resolve_proxy_url, safe_proxy_url_for_log
             proxy_url = resolve_proxy_url(platform_env_var="DISCORD_PROXY")
@@ -1547,6 +1555,90 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordAuthorizationMixin, DiscordMe
                             or after.channel == bot_channel
                         ):
                             receiver.refresh_credentials("membership change")
+
+            client = self._client
+            assert client is not None
+
+            @client.event
+            async def on_raw_reaction_add(payload: Any):
+                """Dispatch bookmark reactions as save requests for message and embed URLs."""
+                if str(payload.emoji) != "🔖":
+                    return
+                if client.user and payload.user_id == client.user.id:
+                    return
+                channel = client.get_channel(payload.channel_id)
+                if channel is None:
+                    try:
+                        channel = await client.fetch_channel(payload.channel_id)
+                    except Exception as exc:
+                        logger.warning("[%s] Bookmark reaction: failed to fetch channel %s: %s",
+                                       self.name, payload.channel_id, exc)
+                        return
+                is_dm = isinstance(channel, discord.DMChannel)
+                is_thread = isinstance(channel, discord.Thread)
+                guild = getattr(channel, "guild", None)
+                if not self._is_allowed_user(
+                    str(payload.user_id), guild=guild, is_dm=is_dm,
+                    channel_ids={str(payload.channel_id)},
+                ):
+                    return
+                try:
+                    message = await channel.fetch_message(payload.message_id)
+                except Exception as exc:
+                    logger.warning("[%s] Bookmark reaction: failed to fetch message %s: %s",
+                                   self.name, payload.message_id, exc)
+                    return
+                url_pattern = re.compile(r'https?://[^\s<>"]+')
+                urls = url_pattern.findall(message.content or "")
+                for embed in getattr(message, "embeds", []):
+                    if embed.url:
+                        urls.append(embed.url)
+                    if embed.description:
+                        urls.extend(url_pattern.findall(embed.description))
+                unique_urls = list(dict.fromkeys(urls))
+                if not unique_urls:
+                    return
+                reply_channel = channel
+                if not is_dm and not is_thread:
+                    try:
+                        home = self.config.home_channel
+                        home_id = getattr(home, "chat_id", None) if home else None
+                        if home_id:
+                            reply_channel = (client.get_channel(int(home_id))
+                                             or await client.fetch_channel(int(home_id)))
+                    except Exception:
+                        logger.debug("[%s] Bookmark reaction: home channel unavailable",
+                                     self.name, exc_info=True)
+                if isinstance(reply_channel, discord.DMChannel):
+                    chat_type, chat_name = "dm", getattr(reply_channel, "name", str(reply_channel.id))
+                elif isinstance(reply_channel, discord.Thread):
+                    chat_type, chat_name = "thread", getattr(reply_channel, "name", str(reply_channel.id))
+                else:
+                    chat_type, chat_name = "group", getattr(reply_channel, "name", str(reply_channel.id))
+                    reply_guild = getattr(reply_channel, "guild", None)
+                    if reply_guild:
+                        chat_name = f"{reply_guild.name} / #{chat_name}"
+                try:
+                    user = await client.fetch_user(payload.user_id)
+                    user_name = (getattr(user, "display_name", None)
+                                 or getattr(user, "name", str(payload.user_id)))
+                except Exception:
+                    user_name = str(payload.user_id)
+                source = self.build_source(
+                    chat_id=str(reply_channel.id), chat_name=chat_name, chat_type=chat_type,
+                    user_id=str(payload.user_id), user_name=user_name,
+                    message_id=str(payload.message_id),
+                )
+                event = MessageEvent(
+                    text="save " + " ".join(f"<{url}>" for url in unique_urls),
+                    message_type=MessageType.TEXT, source=source, raw_message=message,
+                    message_id=str(payload.message_id),
+                    edit_revision=_bookmark_reaction_revision(
+                        str(payload.message_id), str(payload.user_id)),
+                )
+                logger.info("[%s] Bookmark reaction: dispatching save for %d URL(s) from message %s",
+                            self.name, len(unique_urls), payload.message_id)
+                await self.handle_message(event)
 
             # Register slash commands
             if self._slash_commands:
@@ -3160,6 +3252,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordAuthorizationMixin, DiscordMe
             if metadata and metadata.get("thread_id"):
                 thread_id = metadata["thread_id"]
             nonconversational = _metadata_marks_nonconversational(metadata)
+            is_silent = bool(metadata and metadata.get("silent"))
             final_delivery = bool(metadata and metadata.get("notify"))
             if thread_id:
                 channel = await self._resolve_channel(thread_id)
@@ -3183,7 +3276,10 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordAuthorizationMixin, DiscordMe
                 else:  # "first" (default) or "off"
                     chunk_reference = reference if i == 0 else None
                 try:
-                    msg = await channel.send(content=chunk, reference=chunk_reference)
+                    send_kwargs = {"content": chunk, "reference": chunk_reference}
+                    if is_silent:
+                        send_kwargs["silent"] = True
+                    msg = await channel.send(**send_kwargs)
                 except Exception as e:
                     if chunk_reference is not None and self._is_reply_reference_rejected(e):
                         logger.warning(
@@ -3191,7 +3287,10 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordAuthorizationMixin, DiscordMe
                             self.name, reply_to,
                         )
                         reference = None
-                        msg = await channel.send(content=chunk, reference=None)
+                        retry_kwargs = {"content": chunk, "reference": None}
+                        if is_silent:
+                            retry_kwargs["silent"] = True
+                        msg = await channel.send(**retry_kwargs)
                     else:
                         raise
                 message_ids.append(str(msg.id))
@@ -4918,6 +5017,10 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordAuthorizationMixin, DiscordMe
         """This adapter's DISCORD_NO_THREAD_CHANNELS list (per-profile)."""
         return self._gate_csv_set(self._gate_raw("no_thread_channels", "DISCORD_NO_THREAD_CHANNELS"))
 
+    def _get_auto_thread_channels(self) -> set:
+        """Optional allowlist limiting auto-created threads to these channels."""
+        return self._gate_csv_set(self._gate_raw("auto_thread_channels", "DISCORD_AUTO_THREAD_CHANNELS"))
+
     def _component_live_auth(self, interaction) -> Optional[bool]:
         """The gateway's live allowlist verdict for a component click (None when no check is wired):
         an out-of-process revoke never reaches the connect-time ``_allowed_user_ids`` snapshot."""
@@ -6007,9 +6110,11 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordAuthorizationMixin, DiscordMe
         #   discord.allowed_channels: If set, bot ONLY responds in these channels (whitelist)
         #   discord.no_thread_channels: Channel IDs where bot responds directly without creating thread
         #   discord.auto_thread: Auto-create thread on @mention in channels (default: true)
+        #   discord.auto_thread_channels: Optional channel allowlist for auto-created threads
         #   discord.free_response_auto_thread: Free-response channels also auto-thread (default: false)
         thread_id = None
         parent_channel_id = None
+        channel_keys: set[str] = set()
         is_thread = isinstance(message.channel, discord.Thread)
         if is_thread:
             thread_id = str(message.channel.id)
@@ -6072,13 +6177,15 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordAuthorizationMixin, DiscordMe
         auto_threaded_channel = None
         if not is_thread and not isinstance(message.channel, discord.DMChannel):
             no_thread_channels = self._get_no_thread_channels()
+            auto_thread_channels = self._get_auto_thread_channels()
             # Voice-linked and reply exclusions live in the auto-thread gate below, not in skip_thread.
             skip_thread = bool(channel_keys & no_thread_channels) or (
                 is_free_channel and not self._discord_free_response_auto_thread()
             )
             auto_thread = self._extra_or_env_flag("auto_thread", "DISCORD_AUTO_THREAD", "true", truthy=True)
+            auto_thread_allowed = not auto_thread_channels or bool(channel_keys & auto_thread_channels)
             is_reply_message = getattr(message, "type", None) == discord.MessageType.reply
-            if auto_thread and not skip_thread and not is_voice_linked_channel and not is_reply_message:
+            if auto_thread and auto_thread_allowed and not skip_thread and not is_voice_linked_channel and not is_reply_message:
                 thread = await self._auto_create_thread(message)
                 if thread:
                     parent_channel_id = str(message.channel.id)
@@ -7154,6 +7261,7 @@ def _apply_yaml_config(yaml_cfg: dict, discord_cfg: dict) -> dict | None:
     _gate("ignored_channels", "DISCORD_IGNORED_CHANNELS", from_platform_extra=False)
     _gate("allowed_channels", "DISCORD_ALLOWED_CHANNELS", from_platform_extra=False)
     _gate("no_thread_channels", "DISCORD_NO_THREAD_CHANNELS", from_platform_extra=False)
+    _gate("auto_thread_channels", "DISCORD_AUTO_THREAD_CHANNELS", from_platform_extra=False)
     # history_backfill: recover mention-gated channel messages between bot turns.
     if "history_backfill" in discord_cfg:
         seeded_extra["history_backfill"] = discord_cfg["history_backfill"]

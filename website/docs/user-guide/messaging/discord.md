@@ -377,6 +377,7 @@ discord:
   reactions: true                 # Add emoji reactions during processing
   ignored_channels: []            # Channel IDs where bot never responds
   no_thread_channels: []          # Channel IDs where bot responds without threading
+  auto_thread_channels: []        # Optional channel IDs where new threads may be created
   history_backfill: true          # Prepend recent channel scrollback on mention (default: true)
   history_backfill_limit: 50      # Max messages to scan backwards (default: 50)
   missed_message_backfill:        # Replay messages missed while disconnected (opt-in)
@@ -468,6 +469,19 @@ Requires `discord.auto_thread: true` (with it off, nothing threads anywhere). [`
 When enabled, every `@mention` in a regular text channel automatically creates a new thread for the conversation. This keeps the main channel clean and gives each conversation its own isolated session history. Once a thread is created, subsequent messages in that thread don't require `@mention` — the bot knows it's already participating. Set [`thread_require_mention`](#discordthread_require_mention) to `true` to disable this in-thread shortcut for multi-bot setups.
 
 Messages sent in existing threads or DMs are unaffected by this setting. Channels listed in `discord.no_thread_channels`, and channels listed in `discord.free_response_channels` unless [`discord.free_response_auto_thread`](#discordfree_response_auto_thread) is `true`, also bypass auto-threading and get inline replies instead.
+
+#### `discord.auto_thread_channels`
+
+**Type:** string or list — **Default:** `""` (all eligible channels)
+
+Optional allowlist limiting where Hermes may auto-create a new thread. When unset, `discord.auto_thread: true` applies to every eligible server channel. When set, Hermes replies inline outside this list even if mentioned. `discord.no_thread_channels` still takes precedence.
+
+```yaml
+discord:
+  auto_thread: true
+  auto_thread_channels:
+    - 1234567890
+```
 
 #### `discord.reactions`
 

@@ -41,7 +41,21 @@ def _ensure_discord_mock():
 
 _ensure_discord_mock()
 
-from plugins.platforms.discord.adapter import DiscordAdapter
+from plugins.platforms.discord.adapter import DiscordAdapter, _bookmark_reaction_revision
+
+
+def test_bookmark_reaction_revisions_are_distinct_but_keep_reply_target():
+    original_message_id = "1571762082297417790"
+    revisions = {
+        _bookmark_reaction_revision(original_message_id, "540337738520723459")
+        for _ in range(2)
+    }
+    assert len(revisions) == 2
+    assert all(revision.startswith("bookmark:1571762082297417790:540337738520723459:")
+               for revision in revisions)
+    event = MessageEvent(text="save <https://example.test/>", message_id=original_message_id,
+                         edit_revision=next(iter(revisions)))
+    assert event.message_id == original_message_id
 
 
 class FakeTree:
@@ -106,8 +120,8 @@ async def test_process_message_background_adds_and_swaps_reactions(adapter):
     event = _make_event("1", raw_message)
     await adapter._process_message_background(event, build_session_key(event.source))
 
-    assert raw_message.add_reaction.await_args_list[0].args == ("👀",)
-    assert raw_message.remove_reaction.await_args_list[0].args == ("👀", adapter._client.user)
+    assert raw_message.add_reaction.await_args_list[0].args == ("🧠",)
+    assert raw_message.remove_reaction.await_args_list[0].args == ("🧠", adapter._client.user)
     assert raw_message.add_reaction.await_args_list[1].args == ("✅",)
 
 
@@ -165,8 +179,8 @@ async def test_queued_event_without_raw_message_reacts_through_a_partial_message
     await adapter.on_processing_complete(event, ProcessingOutcome.SUCCESS)
 
     partial = channel.partials[1234567890]
-    assert [c.args for c in partial.add_reaction.await_args_list] == [("👀",), ("✅",)]
-    assert partial.remove_reaction.await_args_list[0].args == ("👀", adapter._client.user)
+    assert [c.args for c in partial.add_reaction.await_args_list] == [("🧠",), ("✅",)]
+    assert partial.remove_reaction.await_args_list[0].args == ("🧠", adapter._client.user)
 
 
 @pytest.mark.asyncio

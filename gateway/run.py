@@ -474,6 +474,7 @@ def _non_conversational_metadata(
         return metadata
     merged = dict(metadata or {})
     merged["non_conversational"] = True
+    merged["silent"] = True
     return merged
 
 
