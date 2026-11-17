@@ -330,21 +330,29 @@ def skill_pending_diff(
 
     if action == "patch":
         old_s, new_s = payload.get("old_string") or "", payload.get("new_string") or ""
-        if not current:
-            new = f"(patch {old_s!r} → {new_s!r})"
-        else:
-            # Fold through the same matcher approve will run, so the preview can't
-            # fabricate a result the approve path would reject (repeated anchor without
-            # replace_all, whitespace-only anchor, escape drift, old_string == new_string).
-            folded, patch_err = _fold_patch(current, old_s, new_s, payload.get("replace_all"))
-            if patch_err:
-                return f"(patch would fail: {patch_err})"
-            new = folded
+        files = (staged or {}).get(name)
+        staged_target = files is not None and target_label in files
+        skill_dir = None if staged_target else _find_skill_path(name)
+        if not staged_target and skill_dir is None:
+            return f"STALE PROPOSAL: skill '{name}' no longer exists"
+        if not staged_target:
+            assert skill_dir is not None
+            if not (skill_dir / target_label).exists():
+                return f"STALE PROPOSAL: target '{target_label}' no longer exists"
+        # Fold through the same matcher approve will run, so the preview can't
+        # fabricate a result the approve path would reject (repeated anchor without
+        # replace_all, whitespace-only anchor, escape drift, old_string == new_string).
+        folded, patch_err = _fold_patch(current, old_s, new_s, payload.get("replace_all"))
+        if patch_err:
+            if "Could not find a match" in patch_err:
+                return f"STALE PROPOSAL: patch anchor is absent from '{target_label}'"
+            return f"(patch would fail: {patch_err})"
+        new = folded
     else:
         new = payload.get("content" if action == "edit" else "file_content") or ""
     diff = difflib.unified_diff(current.splitlines(keepends=True), new.splitlines(keepends=True),
                                 fromfile=f"a/{target_label}", tofile=f"b/{target_label}")
-    return "".join(diff) or "(no textual change)"
+    return "".join(diff) or "(no textual change: old and new strings are identical)"
 
 
 def _fold_patch(base: str, old_string: str, new_string: str, replace_all: Any = False

@@ -138,6 +138,23 @@ class TestSkillPendingDiffBatch(unittest.TestCase):
         self.assertNotIn("(patch would fail", out)
         self.assertEqual(out.count("+Step ONE."), 2)
 
+    def test_patch_preview_flags_stale_anchor(self):
+        rec = {"payload": {"action": "patch", "name": "probe",
+                           "old_string": "no longer here", "new_string": "replacement"}}
+        self.assertIn("STALE PROPOSAL: patch anchor is absent", self.wa.skill_pending_diff(rec))
+
+    def test_patch_preview_flags_missing_target(self):
+        rec = {"payload": {"action": "patch", "name": "probe", "file_path": "missing.md",
+                           "old_string": "x", "new_string": "y"}}
+        self.assertIn("STALE PROPOSAL: target 'missing.md' no longer exists",
+                      self.wa.skill_pending_diff(rec))
+
+    def test_patch_preview_flags_missing_skill(self):
+        rec = {"payload": {"action": "patch", "name": "gone",
+                           "old_string": "x", "new_string": "y"}}
+        self.assertIn("STALE PROPOSAL: skill 'gone' no longer exists",
+                      self.wa.skill_pending_diff(rec))
+
     def test_batch_preview_flags_failed_patch_without_folding(self):
         """In a batch, a failed patch op renders the failure and the NEXT op's base stays at
         the pre-patch staged content — approve aborts the batch at the failed op, so nothing
