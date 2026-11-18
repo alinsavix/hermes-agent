@@ -55,6 +55,8 @@ def _checkout(tmp_path, monkeypatch, *, parent: Path | None = None) -> Path:
     (root / ".git").mkdir()
     (root / "pyproject.toml").write_text("[project]\nname='example'\n", encoding="utf-8")
     (root / "install-stamp.json").write_text(json.dumps({"updateMechanism": "self", "commit": "abc"}), encoding="utf-8")
+    import pm.paths
+    monkeypatch.setattr(pm.paths, "repo_root", lambda: root)
     return root
 
 

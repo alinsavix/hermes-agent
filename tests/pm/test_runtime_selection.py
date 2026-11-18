@@ -45,9 +45,11 @@ def test_isolated_home_ignores_adjacent_payload_manifest(tmp_path, monkeypatch):
         "store": "tools",
         "runtime": {"commands": {"hermes": "bin/hermes"}},
     }), encoding="utf-8")
-    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "isolated-home"))
+    isolated = tmp_path / "isolated-home"
+    monkeypatch.setenv("HERMES_HOME", str(isolated))
 
     assert runtime_paths.selected_venv(repo) == project_venv
+    assert runtime_paths.store_root(repo) == isolated / "tools"
 
 
 def test_boot_uses_one_selected_dependency_tree_in_fresh_process(tmp_path, monkeypatch):

@@ -234,7 +234,7 @@ def store_root(project_root: Path, *, honor_runtime_override: bool = True) -> Pa
             return Path(override).resolve()
     root = Path(project_root).resolve()
     if dependency_home_root().resolve() != root.parent:
-        return dependency_home_root() / "tools"
+        return (owning_home_root(root) or dependency_home_root()) / "tools"
     payload = _payload_manifest(root)
     store = payload[0].get("store") if payload else None
     if store:
