@@ -83,6 +83,23 @@ async def test_send_rejects_whitespace_and_records_failed_final_reply(
     assert "Dropped empty message to chat=555" in caplog.text
 
 
+@pytest.mark.asyncio
+async def test_send_suppresses_embeds_when_link_preview_config_is_enabled():
+    adapter = DiscordAdapter(
+        PlatformConfig(enabled=True, token="***", extra={"suppress_link_previews": True})
+    )
+    channel = SimpleNamespace(send=AsyncMock(return_value=SimpleNamespace(id=1001)))
+    adapter._client = SimpleNamespace(
+        get_channel=lambda _chat_id: channel,
+        fetch_channel=AsyncMock(),
+    )
+
+    result = await adapter.send("555", "https://example.com")
+
+    assert result.success is True
+    assert channel.send.await_args.kwargs["suppress_embeds"] is True
+
+
 def _voice_adapter(reference_obj, *, native_result=None, native_error=None):
     adapter = DiscordAdapter(PlatformConfig(enabled=True, token="***"))
     ref_msg = SimpleNamespace(id=99, to_reference=MagicMock(return_value=reference_obj))
@@ -340,6 +357,104 @@ async def test_send_video_fails_loud_when_message_has_no_attachments(tmp_path, m
     assert result.success is False
     assert "no files" in (result.error or "").lower()
     channel.send.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_local_media_caption_suppresses_embeds_when_enabled(tmp_path, monkeypatch):
+    import plugins.platforms.discord.adapter as discord_platform
+
+    video = tmp_path / "clip.mp4"
+    video.write_bytes(b"fake-mp4")
+    monkeypatch.setattr(
+        discord_platform.discord,
+        "File",
+        lambda fp, filename=None, **kwargs: SimpleNamespace(fp=fp, filename=filename),
+    )
+    sent_msg = SimpleNamespace(id=42, attachments=[SimpleNamespace(filename="clip.mp4")])
+    channel = SimpleNamespace(send=AsyncMock(return_value=sent_msg), type=0)
+    adapter = DiscordAdapter(
+        PlatformConfig(enabled=True, token="***", extra={"suppress_link_previews": True})
+    )
+    adapter._client = SimpleNamespace(get_channel=lambda _id: channel, fetch_channel=AsyncMock())
+    monkeypatch.setattr(adapter, "_is_forum_parent", lambda _ch: False)
+
+    result = await adapter.send_video("555", str(video), caption="https://example.com")
+
+    assert result.success is True
+    assert channel.send.await_args.kwargs["suppress_embeds"] is True
+
+
+@pytest.mark.asyncio
+async def test_downloaded_url_media_caption_suppresses_embeds_when_enabled(monkeypatch):
+    import aiohttp
+    import plugins.platforms.discord.adapter as discord_platform
+
+    class FakeSession:
+        def __init__(self, **_kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return None
+
+    monkeypatch.setattr(aiohttp, "ClientSession", FakeSession)
+    monkeypatch.setattr(discord_platform, "is_safe_url", lambda _url: True)
+    monkeypatch.setattr(
+        discord_platform,
+        "_read_url_image_with_redirect_guard",
+        AsyncMock(return_value=(200, b"image", {"content-type": "image/png"})),
+    )
+    monkeypatch.setattr(
+        discord_platform.discord,
+        "File",
+        lambda fp, filename=None, **kwargs: SimpleNamespace(fp=fp, filename=filename),
+    )
+    channel = SimpleNamespace(send=AsyncMock(return_value=SimpleNamespace(id=42)), type=0)
+    adapter = DiscordAdapter(
+        PlatformConfig(enabled=True, token="***", extra={"suppress_link_previews": True})
+    )
+    adapter._client = SimpleNamespace(get_channel=lambda _id: channel, fetch_channel=AsyncMock())
+    monkeypatch.setattr(adapter, "_is_forum_parent", lambda _ch: False)
+
+    async def fallback(_metadata):
+        raise AssertionError("downloaded media must not use fallback")
+
+    result = await adapter._send_url_media(
+        "555", "https://example.com/image.png", "https://example.com",
+        kind="image", filename_for=lambda _headers: "image.png", fallback=fallback,
+        metadata=None, error_metadata=None,
+    )
+
+    assert result.success is True
+    assert channel.send.await_args.kwargs["suppress_embeds"] is True
+
+
+@pytest.mark.asyncio
+async def test_multi_image_caption_suppresses_embeds_when_enabled(tmp_path, monkeypatch):
+    import plugins.platforms.discord.adapter as discord_platform
+
+    image = tmp_path / "image.png"
+    image.write_bytes(b"fake-image")
+    monkeypatch.setattr(
+        discord_platform.discord,
+        "File",
+        lambda fp, filename=None, **kwargs: SimpleNamespace(fp=fp, filename=filename),
+    )
+    channel = SimpleNamespace(send=AsyncMock(return_value=SimpleNamespace(id=42)), id=555, guild=None)
+    adapter = DiscordAdapter(
+        PlatformConfig(enabled=True, token="***", extra={"suppress_link_previews": True})
+    )
+    adapter._client = SimpleNamespace(get_channel=lambda _id: channel, fetch_channel=AsyncMock())
+    monkeypatch.setattr(adapter, "_is_forum_parent", lambda _ch: False)
+
+    result = await adapter.send_multiple_images(
+        "555", [(image.as_uri(), "https://example.com")]
+    )
+
+    assert result.success is True
+    assert channel.send.await_args.kwargs["suppress_embeds"] is True
 
 
 @pytest.mark.asyncio

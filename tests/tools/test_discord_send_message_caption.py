@@ -19,6 +19,7 @@ from plugins.platforms.discord.adapter import _remember_channel_is_forum, _stand
 def _resp(status, json_data=None, text_data=None):
     r = AsyncMock()
     r.status = status
+    r.headers = {}
     body = json.dumps(json_data or {}).encode() if json_data is not None else (text_data or "").encode()
     r.json = AsyncMock(return_value=json_data or {})
     r.text = AsyncMock(return_value=text_data or "")
@@ -55,8 +56,11 @@ def _session_with(responses):
     return session_ctx, calls
 
 
-def _pconfig():
-    return SimpleNamespace(token="bot-token", extra={})
+def _pconfig(*, suppress_link_previews=False):
+    return SimpleNamespace(
+        token="bot-token",
+        extra={"suppress_link_previews": suppress_link_previews},
+    )
 
 
 def _tmpfile(suffix):
@@ -68,6 +72,11 @@ def _tmpfile(suffix):
 
 def _payload_json_content(form_data):
     """Extract the 'content' from a FormData's payload_json field, if any."""
+    payload = _payload_json(form_data)
+    return payload.get("content") if payload else None
+
+
+def _payload_json(form_data):
     for field in getattr(form_data, "_fields", []):
         # aiohttp FormData stores (type_options_dict, headers, value)
         try:
@@ -76,8 +85,46 @@ def _payload_json_content(form_data):
         except (IndexError, TypeError):
             continue
         if type_opts.get("name") == "payload_json":
-            return json.loads(value).get("content")
+            return json.loads(value)
     return None
+
+
+def test_standalone_text_suppresses_embeds_when_enabled():
+    chat_id = "999000100"
+    _remember_channel_is_forum(chat_id, False)
+    session_ctx, calls = _session_with([_resp(200, {"id": "m1"})])
+
+    with patch("aiohttp.ClientSession", return_value=session_ctx):
+        res = asyncio.run(
+            _standalone_send(
+                _pconfig(suppress_link_previews=True),
+                chat_id,
+                "https://example.com",
+            )
+        )
+
+    assert res["success"] is True
+    assert calls[0][1] == {"content": "https://example.com", "flags": 4}
+
+
+def test_standalone_forum_starter_suppresses_embeds_when_enabled():
+    chat_id = "999000101"
+    _remember_channel_is_forum(chat_id, True)
+    session_ctx, calls = _session_with([
+        _resp(201, {"id": "thread-1", "message": {"id": "starter-1"}}),
+    ])
+
+    with patch("aiohttp.ClientSession", return_value=session_ctx):
+        res = asyncio.run(
+            _standalone_send(
+                _pconfig(suppress_link_previews=True),
+                chat_id,
+                "https://example.com",
+            )
+        )
+
+    assert res["success"] is True
+    assert calls[0][1]["message"] == {"content": "https://example.com", "flags": 4}
 
 
 def test_caption_rides_media_non_forum():
@@ -102,6 +149,31 @@ def test_caption_rides_media_non_forum():
         url, _json, data = calls[0]
         assert url.endswith("/messages")
         assert _payload_json_content(data) == "2-bedroom floor plan"
+    finally:
+        os.unlink(img)
+
+
+def test_standalone_media_caption_suppresses_embeds_when_enabled():
+    chat_id = "999000112"
+    _remember_channel_is_forum(chat_id, False)
+    img = _tmpfile(".png")
+    try:
+        session_ctx, calls = _session_with([_resp(200, {"id": "m1"})])
+        with patch("aiohttp.ClientSession", return_value=session_ctx):
+            res = asyncio.run(
+                _standalone_send(
+                    _pconfig(suppress_link_previews=True),
+                    chat_id,
+                    "",
+                    media_files=[(img, False)],
+                    caption="https://example.com",
+                )
+            )
+        assert res["success"] is True
+        assert _payload_json(calls[0][2]) == {
+            "content": "https://example.com",
+            "flags": 4,
+        }
     finally:
         os.unlink(img)
 

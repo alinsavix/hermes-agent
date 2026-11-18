@@ -406,7 +406,11 @@ class GatewayVoiceMixin:
             if channel:
                 safe_text = transcript[:2000].replace("@everyone", "@\u200beveryone")
                 safe_text = safe_text.replace("@here", "@\u200bhere")
-                await channel.send(t("gateway.voice.transcript_echo", user=user_id, text=safe_text))
+                content = t("gateway.voice.transcript_echo", user=user_id, text=safe_text)
+                if bool(getattr(adapter, "_suppress_link_previews", False)):
+                    await channel.send(content, suppress_embeds=True)
+                else:
+                    await channel.send(content)
         # Bound text channel's channel_prompt and skills: voice input gets the same per-channel
         # context, and a first spoken turn opens the session, the only point skills load.
         # A thread inherits its parent's bindings, as its typed messages do.
