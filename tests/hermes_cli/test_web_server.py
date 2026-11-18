@@ -3044,6 +3044,72 @@ class TestNewEndpoints:
         assert top_skill["total_count"] == 1
         assert top_skill["last_used_at"] is not None
 
+    def test_analytics_daily_and_totals_include_auxiliary_usage(self):
+        from hermes_state import SessionDB
+
+        db = SessionDB()
+        try:
+            db.create_session(
+                session_id="analytics-aux-test",
+                source="cli",
+                model="main-model",
+            )
+            db.update_token_counts(
+                "analytics-aux-test",
+                input_tokens=100,
+                output_tokens=10,
+                cache_read_tokens=20,
+                cache_write_tokens=5,
+                reasoning_tokens=1,
+                model="main-model",
+                billing_provider="main-provider",
+                api_call_count=1,
+            )
+            db.record_auxiliary_usage(
+                "analytics-aux-test",
+                "background_review",
+                model="review-model",
+                billing_provider="review-provider",
+                input_tokens=40,
+                output_tokens=7,
+                cache_read_tokens=11,
+                cache_write_tokens=3,
+                reasoning_tokens=2,
+                api_call_count=1,
+            )
+        finally:
+            db.close()
+
+        resp = self.client.get("/api/analytics/usage?days=7")
+        assert resp.status_code == 200
+        data = resp.json()
+        assert len(data["daily"]) == 1
+        daily = data["daily"][0]
+        assert daily == {
+            "day": daily["day"],
+            "input_tokens": 140,
+            "output_tokens": 17,
+            "cache_read_tokens": 31,
+            "cache_write_tokens": 8,
+            "reasoning_tokens": 3,
+            "estimated_cost": 0,
+            "actual_cost": 0,
+            "sessions": 1,
+            "api_calls": 2,
+        }
+        assert data["totals"] == {
+            "total_input": 140,
+            "total_output": 17,
+            "total_cache_read": 31,
+            "total_cache_write": 8,
+            "total_reasoning": 3,
+            "total_estimated_cost": 0,
+            "total_actual_cost": 0,
+            "total_sessions": 1,
+            "total_api_calls": 2,
+            "total_prompt_input": 179,
+        }
+
     def _daily_for_local_starts(self, tz_name, local_starts):
         """Seed one session per naive local start in ``tz_name``; return the daily buckets."""
         from datetime import datetime

@@ -103,6 +103,35 @@ def _get_usage_analytics(days: int = 30, profile: Optional[str] = None):
             FROM sessions WHERE started_at > ?
             GROUP BY day ORDER BY day
         """, cutoff)
+        try:
+            aux_daily = _rows(db, """
+                SELECT date(s.started_at, 'unixepoch', 'localtime') as day,
+                       SUM(u.input_tokens) as input_tokens,
+                       SUM(u.output_tokens) as output_tokens,
+                       SUM(u.cache_read_tokens) as cache_read_tokens,
+                       SUM(u.cache_write_tokens) as cache_write_tokens,
+                       SUM(u.reasoning_tokens) as reasoning_tokens,
+                       COALESCE(SUM(u.estimated_cost_usd), 0) as estimated_cost,
+                       COALESCE(SUM(u.actual_cost_usd), 0) as actual_cost,
+                       SUM(COALESCE(u.api_call_count, 0)) as api_calls
+                FROM session_model_usage u
+                JOIN sessions s ON s.id = u.session_id
+                WHERE s.started_at > ? AND u.task != ''
+                GROUP BY day ORDER BY day
+            """, cutoff)
+        except sqlite3.OperationalError:
+            aux_daily = []  # pre-v22 DB without the auxiliary task dimension
+        daily_by_day = {row["day"]: row for row in daily}
+        aux_sum_keys = (
+            "input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens",
+            "reasoning_tokens", "estimated_cost", "actual_cost", "api_calls",
+        )
+        for aux in aux_daily:
+            target = daily_by_day.get(aux["day"])
+            if target is None:
+                continue
+            for key in aux_sum_keys:
+                target[key] = (target.get(key) or 0) + (aux.get(key) or 0)
 
         by_model = _rows(db, """
             SELECT model,
@@ -136,6 +165,19 @@ def _get_usage_analytics(days: int = 30, profile: Optional[str] = None):
                    SUM(COALESCE(api_call_count, 0)) as total_api_calls
             FROM sessions WHERE started_at > ?
         """, cutoff)[0]
+        total_key_for_aux = {
+            "input_tokens": "total_input",
+            "output_tokens": "total_output",
+            "cache_read_tokens": "total_cache_read",
+            "cache_write_tokens": "total_cache_write",
+            "reasoning_tokens": "total_reasoning",
+            "estimated_cost": "total_estimated_cost",
+            "actual_cost": "total_actual_cost",
+            "api_calls": "total_api_calls",
+        }
+        for aux in aux_daily:
+            for source, target in total_key_for_aux.items():
+                totals[target] = (totals.get(target) or 0) + (aux.get(source) or 0)
         totals["total_prompt_input"] = sum(
             totals.get(key) or 0
             for key in ("total_input", "total_cache_read", "total_cache_write")
