@@ -60,3 +60,9 @@ def test_skill_review_prompts_allow_exploratory_discussions_to_save_nothing():
     for prompt in (_SKILL_REVIEW_PROMPT, _COMBINED_REVIEW_PROMPT):
         assert "It is normal for a session to produce no skill update." in prompt
         assert "exploratory discussion" in prompt
+
+
+def test_combined_review_keeps_valid_memory_without_a_skill_lesson():
+    assert "Act on whichever dimension has a real durable signal." in _COMBINED_REVIEW_PROMPT
+    assert "neither memory nor skills has a qualifying signal" in _COMBINED_REVIEW_PROMPT
+    assert "If no verified reusable skill lesson emerged" not in _COMBINED_REVIEW_PROMPT

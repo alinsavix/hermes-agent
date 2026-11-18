@@ -651,8 +651,8 @@ _COMBINED_REVIEW_PROMPT = (
     "If you notice overlapping existing skills, mention it — the background curator handles "
     "consolidation. Never delete a skill here.\n\n"
     "Do NOT capture as skills" + _DO_NOT_CAPTURE_BLOCK +
-    "Act on whichever dimension has a real durable signal. If no verified reusable skill lesson emerged, "
-    "say 'Nothing to save.' and stop."
+    "Act on whichever dimension has a real durable signal. If neither memory nor skills has a "
+    "qualifying signal, say 'Nothing to save.' and stop."
 )
 
 
