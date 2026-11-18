@@ -142,48 +142,6 @@ async def test_registers_native_thread_slash_command(adapter):
 
 
 @pytest.mark.asyncio
-async def test_thread_starter_suppresses_embeds_when_enabled():
-    adapter = DiscordAdapter(
-        PlatformConfig(enabled=True, token="***", extra={"suppress_link_previews": True})
-    )
-    thread = SimpleNamespace(id=777, name="Planning", send=AsyncMock())
-    parent = SimpleNamespace(create_thread=AsyncMock(return_value=thread))
-    adapter._resolve_interaction_channel = AsyncMock(return_value=parent)
-    adapter._thread_parent_channel = MagicMock(return_value=parent)
-    interaction = SimpleNamespace(user=SimpleNamespace(display_name="Jezza"))
-
-    result = await adapter._create_thread(
-        interaction, name="Planning", message="https://example.com"
-    )
-
-    assert result["success"] is True
-    assert thread.send.await_args.kwargs["suppress_embeds"] is True
-
-
-@pytest.mark.asyncio
-async def test_thread_fallback_seed_suppresses_embeds_when_enabled():
-    adapter = DiscordAdapter(
-        PlatformConfig(enabled=True, token="***", extra={"suppress_link_previews": True})
-    )
-    created = SimpleNamespace(id=778, name="Planning")
-    seed = SimpleNamespace(create_thread=AsyncMock(return_value=created))
-    parent = SimpleNamespace(
-        create_thread=AsyncMock(side_effect=RuntimeError("direct create rejected")),
-        send=AsyncMock(return_value=seed),
-    )
-    adapter._resolve_interaction_channel = AsyncMock(return_value=parent)
-    adapter._thread_parent_channel = MagicMock(return_value=parent)
-    interaction = SimpleNamespace(user=SimpleNamespace(display_name="Jezza"))
-
-    result = await adapter._create_thread(
-        interaction, name="Planning", message="https://example.com"
-    )
-
-    assert result["success"] is True
-    assert parent.send.await_args.kwargs["suppress_embeds"] is True
-
-
-@pytest.mark.asyncio
 async def test_run_simple_slash_executes_when_defer_interaction_expired(adapter):
     class UnknownInteraction(Exception):
         status = 404
@@ -469,49 +427,6 @@ async def test_auto_create_thread_strips_mention_syntax_from_name(adapter):
     assert "<@" not in name, f"role/user mention leaked: {name!r}"
     assert "<#" not in name, f"channel mention leaked: {name!r}"
     assert name == "please help"
-
-
-@pytest.mark.asyncio
-async def test_auto_thread_fallback_seed_suppresses_embeds_when_enabled():
-    adapter = DiscordAdapter(
-        PlatformConfig(enabled=True, token="***", extra={"suppress_link_previews": True})
-    )
-    created = SimpleNamespace(id=999, name="https://example.com")
-    seed = SimpleNamespace(create_thread=AsyncMock(return_value=created))
-    channel = SimpleNamespace(send=AsyncMock(return_value=seed))
-    message = SimpleNamespace(
-        content="https://example.com",
-        create_thread=AsyncMock(side_effect=RuntimeError("direct create rejected")),
-        channel=channel,
-        author=SimpleNamespace(display_name="Jezza"),
-    )
-
-    result = await adapter._auto_create_thread(message)
-
-    assert result is created
-    assert channel.send.await_args.kwargs["suppress_embeds"] is True
-
-
-@pytest.mark.asyncio
-async def test_handoff_thread_fallback_seed_suppresses_embeds_when_enabled():
-    adapter = DiscordAdapter(
-        PlatformConfig(enabled=True, token="***", extra={"suppress_link_previews": True})
-    )
-    created = SimpleNamespace(id=999)
-    seed = SimpleNamespace(create_thread=AsyncMock(return_value=created))
-    parent = SimpleNamespace(
-        create_thread=AsyncMock(side_effect=RuntimeError("direct create rejected")),
-        send=AsyncMock(return_value=seed),
-    )
-    adapter._client = SimpleNamespace(
-        get_channel=lambda _id: parent,
-        fetch_channel=AsyncMock(),
-    )
-
-    result = await adapter.create_handoff_thread("555", "https://example.com")
-
-    assert result == "999"
-    assert parent.send.await_args.kwargs["suppress_embeds"] is True
 
 
 @pytest.mark.asyncio

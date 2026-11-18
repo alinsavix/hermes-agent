@@ -58,7 +58,6 @@ def _ogg_opus_duration(data: bytes) -> Optional[float]:
 
 class DiscordMediaMixin:
     REPLY_FILE_MAX_BYTES = _DISCORD_REPLY_FILE_MAX_BYTES
-    _suppress_link_previews: bool
 
     def reply_message_count(self, content: str, metadata: Optional[dict[str, Any]] = None) -> int:
         """Messages ``send(content)`` would post (its 2,000-char split of the formatted text)."""
@@ -137,19 +136,13 @@ class DiscordMediaMixin:
             if shown:
                 # Legacy: the notice is posted in-channel only (forum parents get no bare notice).
                 if not self._is_forum_parent(channel):
-                    send_kwargs: dict[str, Any] = {"content": notice}
-                    if self._suppress_link_previews:
-                        send_kwargs["suppress_embeds"] = True
-                    await channel.send(**send_kwargs)
+                    await channel.send(content=notice)
             elif caption:
                 # Hidden: the requested caption still travels, on the channel's native shape.
                 if self._is_forum_parent(channel):
                     await self._send_to_forum(channel, caption)
                 else:
-                    send_kwargs = {"content": caption}
-                    if self._suppress_link_previews:
-                        send_kwargs["suppress_embeds"] = True
-                    await channel.send(**send_kwargs)
+                    await channel.send(content=caption)
         except Exception:
             logger.debug("[%s] Failed to send oversized-file notice for %s", self.name, filename, exc_info=True)
         return SendResult(success=False, error=error)
@@ -188,13 +181,7 @@ class DiscordMediaMixin:
                 channel, content=(caption or "").strip(), files=[discord_file],
             )
             return result
-        send_kwargs: dict[str, Any] = {
-            "content": caption if caption else None,
-            "files": [discord_file],
-        }
-        if self._suppress_link_previews:
-            send_kwargs["suppress_embeds"] = True
-        msg = await channel.send(**send_kwargs)
+        msg = await channel.send(content=caption if caption else None, files=[discord_file])
         attachments = getattr(msg, "attachments", None) or []
         if not attachments:
             # Discord accepted the message but attached nothing: fail loud instead of a silent drop.
@@ -317,16 +304,10 @@ class DiscordMediaMixin:
                         if self._is_forum_parent(channel):
                             await self._send_to_forum(channel, captions[0])
                         else:
-                            send_kwargs: dict[str, Any] = {"content": captions[0]}
-                            if self._suppress_link_previews:
-                                send_kwargs["suppress_embeds"] = True
-                            await channel.send(**send_kwargs)
+                            await channel.send(content=captions[0])
                     if skip_notices and shown and not self._is_forum_parent(channel):
                         try:
-                            send_kwargs = {"content": "\n".join(skip_notices)}
-                            if self._suppress_link_previews:
-                                send_kwargs["suppress_embeds"] = True
-                            await channel.send(**send_kwargs)
+                            await channel.send(content="\n".join(skip_notices))
                         except Exception:
                             logger.debug(
                                 "[%s] Failed to send oversized-image notices",
@@ -346,10 +327,7 @@ class DiscordMediaMixin:
                         channel, content=(content or "").strip(), files=files,
                     )
                 else:
-                    send_kwargs = {"content": content, "files": files}
-                    if self._suppress_link_previews:
-                        send_kwargs["suppress_embeds"] = True
-                    await channel.send(**send_kwargs)
+                    await channel.send(content=content, files=files)
                 delivered = True
             except Exception as e:
                 logger.warning(
@@ -526,13 +504,7 @@ class DiscordMediaMixin:
                 file = discord.File(io.BytesIO(data), filename=filename_for(headers))
                 if self._is_forum_parent(channel):
                     return await self._forum_post_file(channel, content=(caption or "").strip(), file=file)
-                send_kwargs: dict[str, Any] = {
-                    "content": caption if caption else None,
-                    "file": file,
-                }
-                if self._suppress_link_previews:
-                    send_kwargs["suppress_embeds"] = True
-                msg = await channel.send(**send_kwargs)
+                msg = await channel.send(content=caption if caption else None, file=file)
                 return SendResult(success=True, message_id=str(msg.id))
         except ImportError:
             logger.warning("[%s] aiohttp not installed, falling back to URL. Run: pip install aiohttp", self.name, exc_info=True)

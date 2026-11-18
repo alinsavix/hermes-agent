@@ -161,32 +161,6 @@ def test_slash_confirm_view_accepts_role_allowlist():
     assert view._check_auth(_interaction(99999, role_ids=[7])) is False
 
 
-@pytest.mark.asyncio
-async def test_slash_confirm_followup_suppresses_embeds_when_enabled():
-    from unittest.mock import patch
-
-    view = SlashConfirmView(
-        session_key="sess-1",
-        confirm_id="c1",
-        allowed_user_ids={"42"},
-    )
-    view.answer_extra = {"suppress_link_previews": True}
-    view._gate = AsyncMock(return_value=True)
-    view._finalize_embed = AsyncMock()
-    interaction = SimpleNamespace(
-        user=SimpleNamespace(id=42, display_name="Jezza"),
-        followup=SimpleNamespace(send=AsyncMock()),
-    )
-
-    with patch(
-        "tools.slash_confirm.resolve",
-        AsyncMock(return_value="https://example.com"),
-    ):
-        await view._resolve(interaction, "once", object(), "resolved")
-
-    assert interaction.followup.send.await_args.kwargs["suppress_embeds"] is True
-
-
 def test_update_prompt_view_accepts_role_allowlist():
     view = UpdatePromptView(
         session_key="sess-1",

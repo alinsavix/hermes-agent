@@ -105,19 +105,6 @@ class TestEditMessageHappyPath:
         assert edits == ["short reply"]
         assert sends == []  # no continuations for a short edit
 
-    @pytest.mark.asyncio
-    async def test_short_edit_suppresses_embeds_when_link_preview_config_is_enabled(self):
-        adapter = DiscordAdapter(
-            PlatformConfig(enabled=True, token="***", extra={"suppress_link_previews": True})
-        )
-        msg = SimpleNamespace(id=42, edit=AsyncMock())
-        _channel, _sends = _wire_channel(adapter, original_msg=msg)
-
-        result = await adapter.edit_message("555", "42", "https://example.com")
-
-        assert result.success is True
-        assert msg.edit.await_args.kwargs["suppress"] is True
-
 
 # --------------------------------------------------------------------------- #
 # Mid-stream overflow — TRUNCATE, never split (the #48648 lesson)

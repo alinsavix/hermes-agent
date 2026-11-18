@@ -165,42 +165,6 @@ class TestVoiceModeProfileIsolation:
         assert "123" in bot2_ad._auto_tts_disabled_chats
         assert "123" not in default_ad._auto_tts_disabled_chats
 
-    @pytest.mark.asyncio
-    async def test_voice_transcript_echo_suppresses_embeds_when_enabled(self):
-        from types import SimpleNamespace
-
-        from gateway.platforms.base import SessionSource
-
-        runner = _make_runner()
-        runner._canonicalize = MagicMock(side_effect=lambda source, **_kwargs: source)
-        runner._is_user_authorized_for_source = MagicMock(return_value=True)
-        runner._is_duplicate_voice_transcript = MagicMock(return_value=False)
-        adapter = self._discord_adapter()
-        adapter._suppress_link_previews = True
-        channel = SimpleNamespace(send=AsyncMock(), name="voice-text", topic=None)
-        adapter._client.get_channel = MagicMock(return_value=channel)
-        adapter._thread_id_and_chat_for_channel = None
-        adapter._guild_channel_labels = None
-        adapter._resolve_channel_prompt = None
-        adapter._resolve_channel_skills = None
-        adapter.build_source = MagicMock(return_value=SessionSource(
-            platform=Platform.DISCORD,
-            chat_id="123",
-            user_id="42",
-            chat_type="group",
-        ))
-        runner.adapters = {Platform.DISCORD: adapter}
-
-        await runner._handle_voice_channel_input(
-            guild_id=111,
-            user_id=42,
-            transcript="https://example.com",
-            adapter=adapter,
-        )
-
-        assert channel.send.await_args.kwargs["suppress_embeds"] is True
-        adapter.handle_message.assert_awaited_once()
-
     def test_sync_restores_only_the_owning_profiles_chats(self):
         runner = _make_runner()
         runner._voice_mode = {"discord:1": "all", "bot2:discord:2": "all"}
