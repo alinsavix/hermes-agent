@@ -175,6 +175,10 @@ def normalize_model_response(
     """Normalize ``response`` into ``assistant_message`` (str content, never dict/list) and run
     the post-response hooks and continuation guards, in the original order."""
     assistant_message = normalize_response_for_agent(agent, response)
+    # The forced text-only synthesis applies to one completed model response. Transport
+    # retries happen before intake and keep the flag; any later logical model call does not.
+    if getattr(agent, "_guardrail_synthesis_attempted", False):
+        agent._guardrail_synthesis_pending = False
     # A request-local recovery hint has now been consumed. Clear it before any
     # response guard can continue; another empty response may queue a fresh hint.
     agent._empty_response_retry_hint = None

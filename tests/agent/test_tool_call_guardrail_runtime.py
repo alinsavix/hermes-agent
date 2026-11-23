@@ -4,6 +4,7 @@ import json
 import uuid
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any, cast
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -461,6 +462,110 @@ def test_default_run_conversation_warns_without_guardrail_halt():
     assert any("repeated_exact_failure_warning" in content for content in tool_contents)
 
 
+
+
+def test_web_search_cap_forces_one_text_only_synthesis_turn():
+    agent = _make_agent(
+        "web_search",
+        max_iterations=10,
+        config={
+            "tool_loop_guardrails": {
+                "loop_caps": {"max_web_searches": 1},
+            }
+        },
+        platform="cron",
+    )
+    responses = [
+        _mock_response(
+            content="",
+            finish_reason="tool_calls",
+            tool_calls=[_mock_tool_call("web_search", json.dumps({"query": "first"}), "c1")],
+        ),
+        _mock_response(
+            content="",
+            finish_reason="tool_calls",
+            tool_calls=[_mock_tool_call("web_search", json.dumps({"query": "second"}), "c2")],
+        ),
+        _mock_response(content="finished digest", finish_reason="stop", tool_calls=None),
+    ]
+    client = cast(Any, agent.client)
+    client.chat.completions.create.side_effect = responses
+    cast(Any, agent)._disable_streaming = True
+
+    with (
+        patch("model_tools.handle_function_call", return_value=json.dumps({"web": []})) as dispatch,
+        patch.object(agent, "_persist_session"),
+        patch.object(agent, "_save_trajectory"),
+        patch.object(agent, "_cleanup_task_resources"),
+    ):
+        result = agent.run_conversation("search, then write the digest")
+
+    assert dispatch.call_count == 1
+    assert client.chat.completions.create.call_count == 3
+    first, second, synthesis = client.chat.completions.create.call_args_list
+    assert first.kwargs.get("tool_choice") != "none"
+    assert second.kwargs.get("tool_choice") != "none"
+    assert synthesis.kwargs["tool_choice"] == "none"
+    assert result["turn_exit_reason"].startswith("text_response")
+    assert result["final_response"] == "finished digest"
+    assert all(
+        "I stopped retrying" not in str(message.get("content", ""))
+        for message in result["messages"]
+    )
+
+
+def test_web_search_cap_disables_tools_for_only_one_model_response():
+    agent = _make_agent(
+        "web_search",
+        "read_file",
+        max_iterations=10,
+        config={
+            "tool_loop_guardrails": {
+                "loop_caps": {"max_web_searches": 1},
+            }
+        },
+        platform="cron",
+    )
+    responses = [
+        _mock_response(
+            content="",
+            finish_reason="tool_calls",
+            tool_calls=[_mock_tool_call("web_search", json.dumps({"query": "first"}), "c1")],
+        ),
+        _mock_response(
+            content="",
+            finish_reason="tool_calls",
+            tool_calls=[_mock_tool_call("web_search", json.dumps({"query": "blocked"}), "c2")],
+        ),
+        # Simulate a provider ignoring tool_choice=none. The following logical
+        # model call must return to normal tool selection rather than staying sticky.
+        _mock_response(
+            content="",
+            finish_reason="tool_calls",
+            tool_calls=[_mock_tool_call("read_file", json.dumps({"path": "evidence.md"}), "c3")],
+        ),
+        _mock_response(content="finished digest", finish_reason="stop", tool_calls=None),
+    ]
+    client = cast(Any, agent.client)
+    client.chat.completions.create.side_effect = responses
+    cast(Any, agent)._disable_streaming = True
+
+    with (
+        patch("model_tools.handle_function_call", return_value=json.dumps({"ok": True})) as dispatch,
+        patch.object(agent, "_persist_session"),
+        patch.object(agent, "_save_trajectory"),
+        patch.object(agent, "_cleanup_task_resources"),
+    ):
+        result = agent.run_conversation("search, then write the digest")
+
+    assert dispatch.call_count == 2
+    assert client.chat.completions.create.call_count == 4
+    first, second, synthesis, continuation = client.chat.completions.create.call_args_list
+    assert first.kwargs.get("tool_choice") != "none"
+    assert second.kwargs.get("tool_choice") != "none"
+    assert synthesis.kwargs["tool_choice"] == "none"
+    assert continuation.kwargs.get("tool_choice") != "none"
+    assert result["final_response"] == "finished digest"
 
 
 def test_guardrail_halt_emits_final_response_through_stream_delta_callback():

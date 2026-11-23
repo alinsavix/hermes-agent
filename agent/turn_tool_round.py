@@ -183,19 +183,34 @@ def run_tool_round(
 
     if agent._tool_guardrail_halt_decision is not None:
         decision = agent._tool_guardrail_halt_decision
-        _turn_exit_reason = "guardrail_halt"
-        final_response = agent._toolguard_controlled_halt_response(decision)
-        agent._emit_diagnostic_status(f"⚠️ Tool guardrail halted {decision.tool_name}: {decision.code}")
-        append_message(messages, {"role": "assistant", "content": final_response})
-        # Emit the halt so it isn't mistaken for a crash; the stream callback is still
-        # alive, so SSE/TUI clients see the explanation. A held turn shows it as the final only.
-        if final_response:
-            agent._safe_print(f"\n{final_response}\n")
-            if agent.stream_delta_callback and not getattr(agent, "_hold_stream", False):
-                with suppress(Exception):
-                    agent.stream_delta_callback(final_response)
-                    agent.stream_delta_callback(None)
-        return _verdict("break")
+        # Discovery caps are different from repeated failing/effectful calls: the model
+        # usually has useful evidence already. Give supported transports exactly one
+        # tool-disabled call to synthesize it instead of replacing the answer with
+        # generic halt boilerplate. Bedrock Converse has no portable "none" choice.
+        if (
+            decision.code == "loop_web_search_cap"
+            and getattr(agent, "api_mode", "") != "bedrock_converse"
+            and not getattr(agent, "_guardrail_synthesis_attempted", False)
+        ):
+            agent._tool_guardrail_halt_decision = None
+            agent._guardrail_synthesis_pending = True
+            agent._emit_diagnostic_status(
+                f"⚠️ Tool guardrail capped {decision.tool_name}; forcing final synthesis"
+            )
+        else:
+            _turn_exit_reason = "guardrail_halt"
+            final_response = agent._toolguard_controlled_halt_response(decision)
+            agent._emit_diagnostic_status(f"⚠️ Tool guardrail halted {decision.tool_name}: {decision.code}")
+            append_message(messages, {"role": "assistant", "content": final_response})
+            # Emit the halt so it isn't mistaken for a crash; the stream callback is still
+            # alive, so SSE/TUI clients see the explanation. A held turn shows it as the final only.
+            if final_response:
+                agent._safe_print(f"\n{final_response}\n")
+                if agent.stream_delta_callback and not getattr(agent, "_hold_stream", False):
+                    with suppress(Exception):
+                        agent.stream_delta_callback(final_response)
+                        agent.stream_delta_callback(None)
+            return _verdict("break")
 
     # Reset per-turn retry counters so one truncation can't poison the turn.
     truncated_tool_call_retries = 0

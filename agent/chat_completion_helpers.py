@@ -1380,6 +1380,7 @@ def _build_anthropic_kwargs(agent, api_messages, tools_for_api, reasoning_config
         messages=agent._prepare_anthropic_messages_for_api(api_messages), tools=tools_for_api,
         max_tokens=ephemeral_out if ephemeral_out is not None else agent.max_tokens,
         reasoning_config=reasoning_config, is_oauth=agent._is_anthropic_oauth,
+        tool_choice="none" if getattr(agent, "_guardrail_synthesis_pending", False) else None,
         preserve_dots=agent._anthropic_preserve_dots(),
         context_length=ctx_len.context_length if ctx_len else None,
         base_url=getattr(agent, "_anthropic_base_url", None),
@@ -1509,6 +1510,11 @@ def _build_api_kwargs_for_mode(agent, api_messages: list, tools_for_api: list | 
     # The one place request_overrides are consumed: static /fast values are already pinned
     # in agent.request_overrides; auto/cold windows layer the fast override per request.
     request_overrides = effective_request_overrides(agent)
+    if getattr(agent, "_guardrail_synthesis_pending", False):
+        # Keep the same tool definitions/system prompt for cache stability; only disable
+        # selection on this final synthesis request. Copy so static request overrides stay immutable.
+        request_overrides = {**request_overrides, "tool_choice": "none"}
+        agent._guardrail_synthesis_attempted = True
     if agent.api_mode == "anthropic_messages":
         return _build_anthropic_kwargs(agent, api_messages, tools_for_api, reasoning_config, request_overrides)
     if agent.api_mode == "bedrock_converse":
