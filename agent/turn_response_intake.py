@@ -177,7 +177,13 @@ def normalize_model_response(
     assistant_message = normalize_response_for_agent(agent, response)
     # The forced text-only synthesis applies to one completed model response. Transport
     # retries happen before intake and keep the flag; any later logical model call does not.
-    if getattr(agent, "_guardrail_synthesis_attempted", False):
+    synthesis_response = (
+        getattr(agent, "_guardrail_synthesis_attempted", False)
+        and getattr(agent, "_guardrail_synthesis_pending", False)
+    )
+    synthesis_tool_calls = synthesis_response and bool(getattr(assistant_message, "tool_calls", None))
+    if synthesis_response:
+        agent._guardrail_synthesis_attempted = False
         agent._guardrail_synthesis_pending = False
     # A request-local recovery hint has now been consumed. Clear it before any
     # response guard can continue; another empty response may queue a fresh hint.
@@ -195,7 +201,10 @@ def normalize_model_response(
 
     # Agent-as-provider projection: splice the provider-agent's own tool work in as
     # call/result rows before this turn's assistant message; no-op for ordinary providers.
-    splice_provider_projection(agent, response, messages)
+    # A provider that ignored the synthesis request's tools-off constraint must not
+    # project those same side effects into the canonical transcript.
+    if not synthesis_tool_calls:
+        splice_provider_projection(agent, response, messages)
 
     _fire_post_api_request_hook(
         agent, response, assistant_message, finish_reason, api_messages=api_messages,
@@ -204,6 +213,14 @@ def normalize_model_response(
     )
     from hermes_cli.observability.shared_metrics_harness import record_reply_content
     record_reply_content(agent, response, assistant_message)
+
+    # ``tool_choice=none`` is advisory at some provider boundaries. Consume an
+    # ignored tool-calling synthesis response here, after accounting hooks but
+    # before scratchpad/empty-response continuations. No cross-response marker
+    # survives to suppress a later normal tool call.
+    if synthesis_tool_calls:
+        agent._emit_diagnostic_status("⚠️ Ignored tool calls from the tool-disabled synthesis response")
+        return _verdict("continue")
 
     content = assistant_message.content
     if content and not agent.quiet_mode:

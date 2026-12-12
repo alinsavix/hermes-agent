@@ -82,7 +82,7 @@ def _approval_mode_of(config: dict[str, Any]) -> str:
     broadcast comparison use in-memory documents: re-reading through the config cache after
     a save can serve the pre-save document when the replacement file collides on the
     (mtime_ns, size) cache key, suppressing the broadcast exactly when the mode changed."""
-    from tools.approval_context import _normalize_approval_mode
+    from approval.context import _normalize_approval_mode
     approvals = config.get("approvals")
     default_mode = (DEFAULT_CONFIG.get("approvals") or {}).get("mode", "manual")
     mode = approvals.get("mode", default_mode) if isinstance(approvals, dict) else default_mode
@@ -173,7 +173,9 @@ def _fallback_profile_dicts(profiles_mod) -> list[dict[str, Any]]:
             entries = sorted(scan, key=lambda e: e.name)
         for entry in entries:
             home = Path(entry.path)
-            if not entry.is_dir() or not profiles_mod._PROFILE_ID_RE.match(entry.name):
+            # Live only, like list_profiles: a tombstoned dir is a recovery notice (unfinished_deletes).
+            if (not entry.is_dir() or not profiles_mod._PROFILE_ID_RE.match(entry.name)
+                    or not _safe(lambda: profiles_mod.named_profile_is_live(home), False)):
                 continue
             profiles.append(_fallback_profile_entry(
                 profiles_mod, entry.name, home, is_default=False,
@@ -219,7 +221,7 @@ def _profile_scope(profile: Optional[str]):
 
 
 @contextmanager
-def _config_profile_scope(profile: Optional[str]):
+def _config_profile_scope(profile: Optional[str], *, named: bool = False):
     """Await-safe profile scope: the task-local HERMES_HOME contextvar PLUS the profile's secret
     scope, without the process-wide lock ``_profile_scope`` adds. None/""/"current" = no override.
 
@@ -235,7 +237,8 @@ def _config_profile_scope(profile: Optional[str]):
     Still enter the requested home so a nested scope cannot retain another profile.
     None/""/"current" mean the request's EFFECTIVE home: a task-local override (a secondary
     profile's native ticket, ``native_profile_scope``) is that profile, so it gets that profile's
-    secret scope rather than the launch profile's.
+    secret scope rather than the launch profile's. ``named=True`` (a ``/profiles/{name}`` path) skips
+    that alias: there ``current`` is a real profile's name.
     """
     from agent.secret_scope import build_profile_secret_scope, reset_secret_scope, set_secret_scope
     from hermes_cli.env_loader import hydrate_profile_secret_sources
@@ -243,7 +246,7 @@ def _config_profile_scope(profile: Optional[str]):
     from tui_gateway.launch_profile_policy import activate_multi_profile_hosting, launch_secret_scope
 
     process_home = get_process_hermes_home()
-    if _is_current_profile(profile):
+    if not named and _is_current_profile(profile):
         profile_dir = get_hermes_home() if get_hermes_home_override() else None
     else:
         profile_dir = _resolve_profile_dir(profile.strip())
@@ -308,41 +311,50 @@ def _plugin_terminal_backend_rows() -> list[dict[str, str]]:
 
 
 # Token / cost analytics helpers.
-_AUX_COUNTERS = ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens", "estimated_cost", "api_calls")
+_AUX_COUNTERS = (
+    "input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens",
+    "estimated_cost", "actual_cost", "api_calls",
+)
 
 
 def _token_volume(row: dict[str, Any]) -> Any:
     return (row.get("input_tokens") or 0) + (row.get("output_tokens") or 0)
 
 
-def _aux_usage_rows(db, cutoff: float) -> list[dict[str, Any]]:
+def _aux_usage_rows(persistence, cutoff: float) -> list[dict[str, Any]]:
     """Per-(model, task) auxiliary usage within the window: the task-dimension rows
-    (task != '') record_auxiliary_usage writes into session_model_usage. [] when the
-    table predates the task column (older DB opened read-only by newer code).
+    (task != '') record_auxiliary_usage writes. [] when the store predates the task
+    column (older DB opened read-only by newer code) or the read fails.
 
     See #23270.
     """
     try:
-        cur = db._conn.execute("""
-            SELECT u.model,
-                   u.task,
-                   u.billing_provider,
-                   SUM(u.input_tokens) as input_tokens,
-                   SUM(u.output_tokens) as output_tokens,
-                   SUM(u.cache_read_tokens) as cache_read_tokens,
-                   SUM(u.cache_write_tokens) as cache_write_tokens,
-                   SUM(u.reasoning_tokens) as reasoning_tokens,
-                   COALESCE(SUM(u.estimated_cost_usd), 0) as estimated_cost,
-                   COUNT(DISTINCT u.session_id) as sessions,
-                   SUM(COALESCE(u.api_call_count, 0)) as api_calls,
-                   MAX(u.last_seen) as last_used_at
-            FROM session_model_usage u
-            JOIN sessions s ON s.id = u.session_id
-            WHERE s.started_at > ? AND u.task != ''
-            GROUP BY u.model, u.task, u.billing_provider
-            ORDER BY SUM(u.input_tokens) + SUM(u.output_tokens) DESC
-        """, (cutoff,))
-        return [dict(r) for r in cur.fetchall()]
+        rows = persistence.usage_analytics.auxiliary_usage_by_model_task(started_after=cutoff)
+        # The current persistence projection omits these accounting columns;
+        # enrich its rows without replacing the upstream analytics contract.
+        try:
+            with persistence.usage_analytics._store.holder()._read_ctx() as conn:
+                accounting = conn.execute("""
+                    SELECT u.model, u.task, u.billing_provider,
+                           SUM(u.cache_write_tokens) as cache_write_tokens,
+                           COALESCE(SUM(u.actual_cost_usd), 0) as actual_cost
+                    FROM session_model_usage u JOIN sessions s ON s.id = u.session_id
+                    WHERE s.started_at > ? AND u.task != ''
+                    GROUP BY u.model, u.task, u.billing_provider
+                """, (cutoff,)).fetchall()
+            by_key = {
+                (r["model"], r["task"], r["billing_provider"]): r
+                for r in accounting
+            }
+            for row in rows:
+                extra = by_key.get((row.get("model"), row.get("task"), row.get("billing_provider")))
+                row["cache_write_tokens"] = extra["cache_write_tokens"] or 0 if extra else 0
+                row["actual_cost"] = extra["actual_cost"] or 0 if extra else 0
+        except Exception:
+            for row in rows:
+                row.setdefault("cache_write_tokens", 0)
+                row.setdefault("actual_cost", 0)
+        return rows
     except Exception:
         return []
 
@@ -359,7 +371,8 @@ def _merge_aux_into_by_model(
         model = aux.get("model") or "unknown"
         target = merged.setdefault(model, {"model": model, "input_tokens": 0, "output_tokens": 0,
                                            "cache_read_tokens": 0, "cache_write_tokens": 0,
-                                           "estimated_cost": 0, "sessions": 0, "api_calls": 0})
+                                           "estimated_cost": 0, "actual_cost": 0,
+                                           "sessions": 0, "api_calls": 0})
         for key in _AUX_COUNTERS:
             target[key] = (target.get(key) or 0) + (aux.get(key) or 0)
         target.setdefault("aux_tasks", []).append(
@@ -374,7 +387,8 @@ def _aux_task_summary(aux_rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         task = aux.get("task") or ""
         d = by_task.setdefault(task, {"task": task, "input_tokens": 0, "output_tokens": 0,
                                       "cache_read_tokens": 0, "cache_write_tokens": 0,
-                                      "estimated_cost": 0, "api_calls": 0, "models": []})
+                                      "estimated_cost": 0, "actual_cost": 0,
+                                      "api_calls": 0, "models": []})
         for key in _AUX_COUNTERS:
             d[key] += aux.get(key) or 0
         model = aux.get("model") or "unknown"
@@ -404,7 +418,7 @@ def _hub_action_name(verb: str, key: str, profile: Optional[str] = None) -> str:
     row-level actions overwrite each other. Slug (readable) + hash (collision-proof)."""
     slug = re.sub(r"[^a-z0-9]+", "-", key.lower()).strip("-")[:48] or "skill"
     profile_key = (profile or "current").strip().lower()
-    digest = hashlib.sha1(f"{profile_key}:{key}".encode()).hexdigest()[:8]
+    digest = hashlib.sha1(f"{profile_key}:{key}".encode(), usedforsecurity=False).hexdigest()[:8]
     name = f"skills-{verb}-{slug}-{digest}"
     _ACTION_LOG_FILES.setdefault(name, f"action-{name}.log")
     return name
