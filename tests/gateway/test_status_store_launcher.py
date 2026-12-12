@@ -6,6 +6,7 @@ embedded entry point with the same arguments. A desktop channel build names its 
 ``hermes-<channel>``, so the matcher must know this install's own launcher name.
 """
 import pytest
+from pathlib import Path
 
 import gateway.status as gateway_status
 from pm import environments
@@ -63,11 +64,49 @@ def test_other_commands_are_not_a_gateway(launcher_names, command):
     assert not gateway_status.looks_like_gateway_command_line(command)
 
 
+def test_unrelated_command_does_not_resolve_install_launcher_names(monkeypatch):
+    def fail_if_called():
+        raise AssertionError("unrelated commands must not inspect the install payload")
+
+    monkeypatch.setattr(gateway_status, "cli_launcher_names", fail_if_called)
+    gateway_status._gateway_command_subcommand.cache_clear()
+    try:
+        assert not gateway_status.looks_like_gateway_command_line("/opt/tools/python -m pytest tests/unit.py")
+    finally:
+        gateway_status._gateway_command_subcommand.cache_clear()
+
+
 def test_the_launcher_names_come_from_the_payload(monkeypatch):
     monkeypatch.setattr(environments, "cli_command_name", lambda _root: "hermes-canary")
+    monkeypatch.setattr(
+        environments,
+        "dependency_home_root",
+        lambda: Path(__file__).resolve().parents[2].parent,
+    )
     environments.cli_launcher_names.cache_clear()
     try:
         assert environments.cli_launcher_names() == {"hermes", "hermes.exe", "hermes-canary", "hermes-canary.exe"}
+    finally:
+        environments.cli_launcher_names.cache_clear()
+
+
+@pytest.mark.parametrize("error_source", ["project_root", "dependency_home"])
+def test_launcher_name_resolution_failures_keep_stable_names(monkeypatch, error_source):
+    if error_source == "project_root":
+        monkeypatch.setattr(
+            "hermes_cli._startup_fast.project_root_str",
+            lambda: (_ for _ in ()).throw(OSError("unreadable checkout")),
+        )
+    else:
+        monkeypatch.setattr(
+            environments,
+            "dependency_home_root",
+            lambda: (_ for _ in ()).throw(OSError("unreadable home")),
+        )
+
+    environments.cli_launcher_names.cache_clear()
+    try:
+        assert environments.cli_launcher_names() == {"hermes", "hermes.exe"}
     finally:
         environments.cli_launcher_names.cache_clear()
 

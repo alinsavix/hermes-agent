@@ -51,6 +51,13 @@ def test_isolated_home_ignores_adjacent_payload_manifest(tmp_path, monkeypatch):
     assert runtime_paths.selected_venv(repo) == project_venv
     assert runtime_paths.store_root(repo) == isolated / "tools"
 
+    monkeypatch.setattr("hermes_cli._startup_fast.project_root_str", lambda: str(repo))
+    runtime_paths.cli_launcher_names.cache_clear()
+    try:
+        assert runtime_paths.cli_launcher_names() == {"hermes", "hermes.exe"}
+    finally:
+        runtime_paths.cli_launcher_names.cache_clear()
+
 
 def test_boot_uses_one_selected_dependency_tree_in_fresh_process(tmp_path, monkeypatch):
     import os

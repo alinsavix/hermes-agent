@@ -575,8 +575,13 @@ def _gateway_command_subcommand(command: str | None) -> str | None:
     if any(b in ("hermes-gateway", "hermes-gateway.exe") for b in basenames):
         return "run"
     joined = " ".join(tokens)
-    if "hermes_cli.main" not in joined and "hermes_cli/main.py" not in joined and cli_launcher_names().isdisjoint(basenames):
-        return None
+    if "hermes_cli.main" not in joined and "hermes_cli/main.py" not in joined:
+        # Resolving a qualified payload launcher can inspect the install manifest. Ordinary
+        # subprocesses cannot be Hermes launchers, so reject them before touching install state.
+        if not any(name.startswith("hermes") for name in basenames):
+            return None
+        if cli_launcher_names().isdisjoint(basenames):
+            return None
     # Drop --profile X / -p X / --profile=X / -p=X (consumes a VALUE of "gateway" too).
     filtered = [t for i, t in enumerate(tokens) if t not in ("--profile", "-p")
                 and not t.startswith(("--profile=", "-p=")) and not (i and tokens[i - 1] in ("--profile", "-p"))]

@@ -268,7 +268,10 @@ def own_cli_command_name() -> str:
     from hermes_cli._startup_fast import project_root_str
 
     try:
-        return cli_command_name(Path(project_root_str()))
+        root = Path(project_root_str()).resolve()
+        if dependency_home_root().resolve() != root.parent:
+            return "hermes"
+        return cli_command_name(root)
     except (RuntimeError, ValueError, OSError):
         return "hermes"
 
