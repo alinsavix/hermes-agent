@@ -1326,12 +1326,70 @@ async def send_reply_as_file(adapter: Any, chat_id: str, text: str, *, reply_to:
 
 
 def reply_message_cap(adapter: Any) -> Optional[int]:
-    """How many messages one reply may take on ``adapter`` before it goes out as a file
-    (``MAX_SPLIT_MESSAGES``); None when it has no cap or cannot upload one."""
-    cap = getattr(adapter, "MAX_SPLIT_MESSAGES", None)
-    if type(cap) is not int or cap <= 1 or reply_document_sender(adapter) is None:
+    """How many messages one reply may take before its configured overflow action."""
+    policy_reader = getattr(adapter, "reply_overflow_policy", None)
+    policy = policy_reader() if callable(policy_reader) else "attach"
+    if policy == "delay":
+        return None
+    limit_reader = getattr(adapter, "reply_message_limit", None)
+    cap = limit_reader() if callable(limit_reader) else getattr(adapter, "MAX_SPLIT_MESSAGES", None)
+    if type(cap) is not int or cap <= 1 or (policy == "attach" and reply_document_sender(adapter) is None):
         return None
     return cap
+
+
+def _truncated_reply_text(adapter: Any, text: str, cap: int, metadata: Optional[dict]) -> str:
+    """Longest fence-closed prefix plus a localized truncation line that fits ``cap`` messages."""
+    from agent.i18n import t
+    from gateway.stream_consumer_fences import ensure_closed_code_fences
+
+    count = adapter.reply_message_count
+    suffix = t("platform.shared.truncated_suffix")
+
+    def candidate(end: int) -> str:
+        return ensure_closed_code_fences(text[:end].rstrip()) + suffix
+
+    low, high = 0, len(text)
+    while low < high:
+        mid = (low + high + 1) // 2
+        if count(candidate(mid), metadata) <= cap:
+            low = mid
+        else:
+            high = mid - 1
+    cut = max(text.rfind("\n", max(0, low - 200), low), text.rfind(" ", max(0, low - 200), low))
+    return candidate(cut if cut > 0 else low)
+
+
+class ReplyOverflowSendFailed(RuntimeError):
+    """The bounded truncate payload exhausted delivery without falling back to the full reply."""
+
+    def __init__(self, result: Any):
+        super().__init__(getattr(result, "error", None) or "bounded long-reply delivery failed")
+        self.result = result
+
+
+async def send_reply_overflow(adapter: Any, chat_id: str, text: str, *, reply_to: Optional[str] = None,
+                              metadata: Optional[dict] = None) -> Optional[list[str]]:
+    """Apply the adapter's over-cap policy and return confirmed delivery message IDs."""
+    policy_reader = getattr(adapter, "reply_overflow_policy", None)
+    policy = policy_reader() if callable(policy_reader) else "attach"
+    if policy != "truncate":
+        return await send_reply_as_file(adapter, chat_id, text, reply_to=reply_to, metadata=metadata)
+    cap = reply_message_cap(adapter)
+    if cap is None:
+        return None
+    bounded = _truncated_reply_text(adapter, text, cap, metadata)
+    with reply_file_off():
+        result = await adapter._send_with_retry(chat_id, bounded, reply_to=reply_to, metadata=metadata)
+    if not getattr(result, "success", False):
+        raise ReplyOverflowSendFailed(result)
+    raw = getattr(result, "raw_response", None)
+    ids: list[str] = [str(message_id) for message_id in (
+        (raw.get("message_ids") if isinstance(raw, dict) else None) or ()
+    )]
+    if not ids and getattr(result, "message_id", None):
+        ids.append(str(result.message_id))
+    return [str(message_id) for message_id in ids]
 
 
 def _over_reply_cap(adapter: Any, content: str, metadata: Optional[dict]) -> bool:
@@ -1366,13 +1424,20 @@ async def try_reply_file(adapter: Any, chat_id: str, content: str, *, reply_to: 
 
 async def _file_result(adapter: Any, chat_id: str, content: str, reply_to: Optional[str],
                        metadata: Optional[dict]) -> Any:
-    ids = await send_reply_as_file(adapter, chat_id, content, reply_to=reply_to, metadata=metadata)
+    try:
+        ids = await send_reply_overflow(adapter, chat_id, content, reply_to=reply_to, metadata=metadata)
+    except ReplyOverflowSendFailed as exc:
+        logger.error("Bounded long-reply delivery failed; refusing uncapped fallback: %s", exc)
+        return exc.result
     if ids is None:
-        logger.warning("Long reply could not be sent as a file; sending it as messages")
+        logger.warning("Long reply overflow action failed; sending it as messages")
         return None
     from gateway.platforms.base import SendResult
+    policy_reader = getattr(adapter, "reply_overflow_policy", None)
+    policy = policy_reader() if callable(policy_reader) else "attach"
+    marker = "sent_as_truncated" if policy == "truncate" else "sent_as_file"
     return SendResult(success=True, message_id=ids[0] if ids else None,
-                      raw_response={"message_ids": ids, "sent_as_file": True})
+                      raw_response={"message_ids": ids, marker: True})
 
 
 # Sends that must not become a reply file: the stream consumer sends one reply as many pieces

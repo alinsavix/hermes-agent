@@ -76,3 +76,51 @@ def test_refused_upload_sends_the_whole_reply_through_a_429(tmp_path):
         gw.stop()
         llm.stop()
         drv.stop()
+
+
+def test_delay_policy_sends_the_whole_reply_through_a_429_without_an_attachment(tmp_path):
+    drv = DiscordDriver()
+    drv.start()
+    director = Director()
+    llm = FakeLLMServer(director)
+    llm.start()
+    cfg = merge(drv.gateway_config(), {
+        "discord": {"max_split_messages": 8, "long_reply_overflow": "delay"},
+        "streaming": {"enabled": False},
+        "display": {"platforms": {"discord": {"streaming": False}}},
+    })
+    gw = GatewayUnderTest(tmp_path / "rig", llm_base_url=llm.base_url, config=cfg, env=drv.gateway_env(),
+                          ready=drv.connected)
+    st, texts = drv.standin, {"n": 0}
+
+    def fifth_text_send(payload):
+        if payload.get("_files"):
+            return False
+        texts["n"] += 1
+        return texts["n"] == 5
+
+    try:
+        gw.start()
+        st.fail("create_message", {"message": "You are being rate limited.", "retry_after": 1.0, "global": False},
+                status=429, times=1, match=fifth_text_send)
+        reply = _reply(40_000)
+        director.script("delay", Text(reply, chunk_chars=len(reply) + 1))
+        chat = drv.dm("long searchable reply please [in:delay]").chat_id
+        tail = reply.rsplit("\n", 1)[-1]
+
+        def shown():
+            return [re.sub(r" \(\d+/\d+\)$", "", v.text) for v in drv.visible(chat) if not v.deleted]
+
+        wait_until(lambda: any(part.endswith(tail) for part in shown()), "the delayed reply's last line", timeout=120,
+                   on_timeout=lambda: f"{drv.describe()}\n{gw.tail(4000)}")
+        gw.wait_idle()
+        parts = shown()
+        assert len(parts) > 8
+        assert re.sub(r"\s+", "", "".join(parts)) == re.sub(r"\s+", "", reply)
+        assert not any(call.params.get("_files") for call in st.calls_of("create_message"))
+        assert sum(call.faulted and call.response.get("retry_after") is not None
+                   for call in st.calls_of("create_message") if isinstance(call.response, dict)) == 1
+    finally:
+        gw.stop()
+        llm.stop()
+        drv.stop()

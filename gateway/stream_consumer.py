@@ -577,8 +577,12 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
     async def run(self) -> None:
         """Async task that drains the queue and edits the platform message. Its sends are pieces of
         one reply the consumer counts itself, so the adapter never files one on its own."""
+        scope_factory = getattr(self.adapter, "reply_delivery_scope", None)
+        scope = (scope_factory(self.chat_id, self.metadata) if callable(scope_factory)
+                 else contextlib.nullcontext())
         with reply_file_off():
-            await self._run_loop()
+            async with scope:
+                await self._run_loop()
 
     async def _run_loop(self) -> None:
         self._len_fn, self._safe_limit = self._resolve_length_budget()

@@ -1544,6 +1544,11 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # Max bytes per cached attachment (held in memory while written); 0 = no cap. Env:
         # DISCORD_MAX_ATTACHMENT_BYTES.
         "max_attachment_bytes": 33554432,
+        # Long replies above this many Discord messages use long_reply_overflow. Values 2..100.
+        "max_split_messages": 8,
+        # attach: full Markdown file; truncate: bounded searchable messages; delay: send every chunk
+        # contiguously and let discord.py wait for Discord's dynamic rate-limit buckets.
+        "long_reply_overflow": "attach",
         # Mention allowed users on approval prompts so owners notice them in shared channels. Env:
         # DISCORD_APPROVAL_MENTIONS.
         "approval_mentions": False,

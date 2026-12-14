@@ -380,6 +380,8 @@ discord:
   auto_thread_channels: []        # Optional channel IDs where new threads may be created
   history_backfill: true          # Prepend recent channel scrollback on mention (default: true)
   history_backfill_limit: 50      # Max messages to scan backwards (default: 50)
+  max_split_messages: 8           # Long-reply threshold; integer from 2 through 100
+  long_reply_overflow: attach     # attach | truncate | delay
   missed_message_backfill:        # Replay messages missed while disconnected (opt-in)
     enabled: false
     channels: []                  # Empty uses free_response_channels
@@ -399,6 +401,16 @@ discord:
 # Session isolation (applies to all gateway platforms, not just Discord)
 group_sessions_per_user: true     # Isolate sessions per user in shared channels
 ```
+
+#### Discord long replies
+
+`discord.max_split_messages` sets the threshold at which `discord.long_reply_overflow` applies. The default remains `8` messages with `attach`, which uploads the complete Markdown response as a file.
+
+- `attach` uploads the complete response as a Markdown file.
+- `truncate` keeps at most `max_split_messages` searchable Discord messages and adds a localized `...(truncated)` line to the last one.
+- `delay` sends every message chunk. Hermes serializes the complete reply per channel or thread so another reply cannot interleave with it; different destinations remain concurrent. `discord.py` reads Discord's dynamic rate-limit headers and waits when the route bucket is exhausted.
+
+The threshold accepts integers from 2 through 100. Invalid values fall back to `8`; invalid policies fall back to `attach`.
 
 #### `discord.require_mention`
 

@@ -11,6 +11,7 @@ Uses discord.py library for:
 """
 
 import asyncio
+import contextvars
 import datetime as dt
 import hashlib
 import inspect
@@ -27,7 +28,8 @@ import time
 import traceback
 import uuid
 from collections import defaultdict
-from contextlib import nullcontext, suppress
+from contextlib import asynccontextmanager, nullcontext, suppress
+from functools import wraps
 from typing import Callable, Dict, List, Optional, Any, Tuple
 from urllib.parse import quote, urljoin
 
@@ -37,6 +39,9 @@ from agent.i18n import get_language, t
 from agent.retry_utils import parse_retry_after_seconds
 
 logger = logging.getLogger(__name__)
+_DISCORD_DELIVERY_SCOPES: contextvars.ContextVar[frozenset[tuple[int, str]]] = contextvars.ContextVar(
+    "discord_delivery_scopes", default=frozenset(),
+)
 
 _DISCORD_MARKDOWN_LINK_LABEL_RE = re.compile(r"([\\\[\]])")
 _DISCORD_URL_LABEL_SCHEME_RE = re.compile(r"^https?://", re.IGNORECASE)
@@ -1171,6 +1176,18 @@ from plugins.platforms.discord.adapter_reactions import DiscordReactionsMixin
 from plugins.platforms.discord.adapter_vault_code import DiscordVaultCodeMixin, build_vault_code_view
 
 
+def _serialize_channel_delivery(operation):
+    """Keep every multi-message reply contiguous within one Discord destination."""
+    @wraps(operation)
+    async def serialized(self, chat_id, *args, **kwargs):
+        metadata = kwargs.get("metadata")
+        if metadata is None and operation.__name__ == "send" and len(args) > 2:
+            metadata = args[2]
+        async with self.reply_delivery_scope(chat_id, metadata):
+            return await operation(self, chat_id, *args, **kwargs)
+    return serialized
+
+
 class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuthorizationMixin, DiscordMediaMixin, DiscordThreadTitlesMixin, DiscordVoiceInfoMixin,
                      DiscordSlashAuthMixin, DiscordReactionsMixin, DiscordVaultCodeMixin, BasePlatformAdapter):
     """Discord bot adapter: guild/DM messages, threads, slash commands, button approvals, reactions."""
@@ -1183,6 +1200,56 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
     # A reply needing more messages goes out as one .md file (#152012; the #86581 flood was 31 messages).
     # If that upload fails the reply is still sent in full, paced by discord.py's rate-limit buckets.
     MAX_SPLIT_MESSAGES = 8
+
+    def reply_message_limit(self) -> int:
+        """Configured message-count threshold for one logical reply (2..100)."""
+        cached = getattr(self, "_reply_message_limit_value", None)
+        if cached is not None:
+            return cached
+        extra = self.config.extra if isinstance(self.config.extra, dict) else {}
+        raw = extra.get("max_split_messages", self.MAX_SPLIT_MESSAGES)
+        if type(raw) is not int or not 2 <= raw <= 100:
+            logger.warning(
+                "[%s] Invalid discord.max_split_messages=%r; using %d (expected integer 2..100)",
+                self.name, raw, self.MAX_SPLIT_MESSAGES,
+            )
+            raw = self.MAX_SPLIT_MESSAGES
+        self._reply_message_limit_value = raw
+        return raw
+
+    def reply_overflow_policy(self) -> str:
+        """Action when one logical reply needs more than ``reply_message_limit`` messages."""
+        cached = getattr(self, "_reply_overflow_policy_value", None)
+        if cached is not None:
+            return cached
+        extra = self.config.extra if isinstance(self.config.extra, dict) else {}
+        raw = extra.get("long_reply_overflow", "attach")
+        policy = str(raw).strip().lower()
+        if policy not in {"attach", "truncate", "delay"}:
+            logger.warning(
+                "[%s] Invalid discord.long_reply_overflow=%r; using 'attach'", self.name, raw,
+            )
+            policy = "attach"
+        self._reply_overflow_policy_value = policy
+        return policy
+
+    @asynccontextmanager
+    async def reply_delivery_scope(self, chat_id: str, metadata: Optional[dict] = None):
+        """Re-entrant per-destination scope keeping one logical reply contiguous."""
+        thread_id = metadata.get("thread_id") if isinstance(metadata, dict) else None
+        target = str(thread_id or chat_id)
+        key = (id(self), target)
+        held = _DISCORD_DELIVERY_SCOPES.get()
+        if key in held:
+            yield
+            return
+        lock = self._outbound_delivery_locks.setdefault(target, asyncio.Lock())
+        async with lock:
+            token = _DISCORD_DELIVERY_SCOPES.set(held | {key})
+            try:
+                yield
+            finally:
+                _DISCORD_DELIVERY_SCOPES.reset(token)
 
     # Voice auto-disconnect after N idle seconds (discord.voice_channel_inactivity_timeout_seconds; 0 off).
     VOICE_TIMEOUT = 300
@@ -1199,6 +1266,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
     def __init__(self, config: PlatformConfig):
         super().__init__(config, Platform.DISCORD)
         self._client: Optional[commands.Bot] = None
+        self._outbound_delivery_locks: dict[str, asyncio.Lock] = {}
         # Last successful application_info() for self._client; cleared whenever the client is replaced.
         self._app_info: Any = None
         self._ready_event = asyncio.Event()
@@ -3083,6 +3151,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
             logger.debug("Could not build reply-to reference: %s", e)
             return None
 
+    @_serialize_channel_delivery
     async def send(
         self,
         chat_id: str,
@@ -3280,6 +3349,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
             success=True, message_id=message_id, raw_response={"thread_id": thread_id},
         )
 
+    @_serialize_channel_delivery
     async def edit_message(
         self, chat_id: str, message_id: str, content: str, *, finalize: bool = False,
         metadata: Optional[dict[str, Any]] = None,

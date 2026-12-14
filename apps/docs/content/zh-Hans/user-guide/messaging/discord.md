@@ -335,6 +335,8 @@ discord:
   no_thread_channels: []          # 机器人不创建线程直接响应的频道 ID
   history_backfill: true          # 在提及时前置最近的频道滚动历史（默认：true）
   history_backfill_limit: 50      # 向后扫描的最大消息数（默认：50）
+  max_split_messages: 8           # 长回复阈值；2 到 100 的整数
+  long_reply_overflow: attach     # attach | truncate | delay
   missed_message_backfill:        # 重新处理断线期间遗漏的消息（需主动启用）
     enabled: false
     channels: []                  # 留空时使用 free_response_channels
@@ -351,6 +353,16 @@ discord:
 # 会话隔离（适用于所有网关平台，不仅限于 Discord）
 group_sessions_per_user: true     # 在共享频道中按用户隔离会话
 ```
+
+#### Discord 长回复
+
+`discord.max_split_messages` 设置触发 `discord.long_reply_overflow` 的阈值。默认行为保持不变：超过 `8` 条消息时使用 `attach`，将完整 Markdown 回复作为文件上传。
+
+- `attach` 将完整回复作为 Markdown 文件上传。
+- `truncate` 最多保留 `max_split_messages` 条可搜索的 Discord 消息，并在最后一条添加本地化的 `...(truncated)` 提示。
+- `delay` 发送所有消息块。Hermes 会按频道或线程串行发送完整回复，避免其他回复穿插其中；不同目标仍可并发发送。`discord.py` 会读取 Discord 的动态速率限制响应头，并在路由桶耗尽时等待。
+
+阈值必须是 2 到 100 的整数。无效值回退到 `8`；无效策略回退到 `attach`。
 
 #### `discord.require_mention`
 

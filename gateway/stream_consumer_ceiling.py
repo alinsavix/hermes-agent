@@ -23,7 +23,7 @@ import logging
 from types import SimpleNamespace
 from typing import Any, Optional
 
-from gateway.platforms.helpers import reply_message_cap, send_reply_as_file
+from gateway.platforms.helpers import ReplyOverflowSendFailed, reply_message_cap, send_reply_overflow
 
 logger = logging.getLogger("gateway.stream_consumer")
 
@@ -45,6 +45,7 @@ class StreamCeilingMixin:
         self._handoff_task: Optional[asyncio.Task] = None
         self._handoff_due = False  # the handoff began at the final: a cancel may still send the file
         self._handoff_tick: Any = None
+        self._truncate_delivery_failed = False
 
     @property
     def _reply_cap(self) -> Optional[int]:
@@ -160,13 +161,20 @@ class StreamCeilingMixin:
         # A later segment repeating a reply already delivered (the agent re-streams it after a tool round,
         # led by a paragraph break) is not uploaded again; its previews are only removed.
         delivered = self._shown_as(text, self._delivered_segment_texts)
-        ids = [] if delivered else await send_reply_as_file(
-            self.adapter, self.chat_id, text, reply_to=self._initial_reply_to_id, metadata=dict(self.metadata or {}))
+        try:
+            ids = [] if delivered else await send_reply_overflow(
+                self.adapter, self.chat_id, text, reply_to=self._initial_reply_to_id,
+                metadata=dict(self.metadata or {}))
+        except ReplyOverflowSendFailed as exc:
+            logger.error("Bounded streamed long-reply delivery failed; refusing uncapped fallback: %s", exc)
+            self._truncate_delivery_failed = True
+            self._delivery_uncertain = True
+            return False
         if ids is None:
             return False
         stale = sorted(self._ceiling_ids - set(ids))
         await self._delete_previews(stale, label="Long reply")  # a refused delete leaves that message
-        logger.info("Long reply delivered as %d file(s); removed up to %d earlier message(s)", len(ids), len(stale))
+        logger.info("Long reply overflow delivered in %d message(s); removed up to %d preview(s)", len(ids), len(stale))
         self._preview_message_ids -= set(stale)
         self._accumulated, self._message_id, self._last_sent_text = "", None, ""
         self._already_sent = True
@@ -193,6 +201,8 @@ class StreamCeilingMixin:
         await self._notify_before_finalize()
         final = self._handoff_final if self._handoff_final is not None else self._stream_ledger
         if await self._deliver_reply_file(self._clean_for_display(final)):
+            return True
+        if self._truncate_delivery_failed:
             return True
         return await self._resume_as_messages(final, tick, is_turn_final=True)
 
@@ -224,7 +234,8 @@ class StreamCeilingMixin:
         if not getattr(self, "_ceiling_hit", False):
             return
         tick = tick or SimpleNamespace(got_done=False, got_segment_break=True, update_visible=False)
-        if not await self._deliver_reply_file(self._clean_for_display(self._stream_ledger)):
+        if not await self._deliver_reply_file(self._clean_for_display(self._stream_ledger)) \
+                and not self._truncate_delivery_failed:
             await self._resume_as_messages(self._stream_ledger, tick, is_turn_final=False)
 
     async def _ceiling_finish(self, tick: Any) -> bool:
@@ -265,6 +276,6 @@ class StreamCeilingMixin:
             return False
         whole = self._stream_ledger if self._turn_split_delivery and self._stream_ledger else text
         if not await self._deliver_reply_file(self._clean_for_display(whole)):
-            return False
+            return self._truncate_delivery_failed
         self._fallback_final_send, self._fallback_prefix = False, ""
         return True
