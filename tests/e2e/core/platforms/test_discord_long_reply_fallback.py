@@ -85,7 +85,7 @@ def test_delay_policy_sends_the_whole_reply_through_a_429_without_an_attachment(
     llm = FakeLLMServer(director)
     llm.start()
     cfg = merge(drv.gateway_config(), {
-        "discord": {"max_split_messages": 8, "long_reply_overflow": "delay"},
+        "discord": {"max_split_messages": 100, "long_reply_overflow": "delay"},
         "streaming": {"enabled": False},
         "display": {"platforms": {"discord": {"streaming": False}}},
     })

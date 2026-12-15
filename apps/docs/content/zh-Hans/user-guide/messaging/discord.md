@@ -360,9 +360,9 @@ group_sessions_per_user: true     # 在共享频道中按用户隔离会话
 
 - `attach` 将完整回复作为 Markdown 文件上传。
 - `truncate` 最多保留 `max_split_messages` 条可搜索的 Discord 消息，并在最后一条添加本地化的 `...(truncated)` 提示。
-- `delay` 发送所有消息块。Hermes 会按频道或线程串行发送完整回复，避免其他回复穿插其中；不同目标仍可并发发送。`discord.py` 会读取 Discord 的动态速率限制响应头，并在路由桶耗尽时等待。
+- `delay` 在 `max_split_messages` 上限内发送可搜索的消息块。Hermes 会按频道或线程串行发送完整回复，避免其他回复穿插其中；不同目标仍可并发发送。`discord.py` 会读取 Discord 的动态速率限制响应头，并在路由桶耗尽时等待。如果回复会超过配置的硬上限，Hermes 会改为上传完整的 Markdown 回复，避免刷屏。
 
-阈值必须是 2 到 100 的整数。无效值回退到 `8`；无效策略回退到 `attach`。
+阈值必须是 2 到 100 的整数。使用 `delay` 时，建议设置较高的紧急上限，例如 `100`；默认值 `8` 会在八条消息后改用附件。无效值回退到 `8`；无效策略回退到 `attach`。
 
 #### `discord.require_mention`
 

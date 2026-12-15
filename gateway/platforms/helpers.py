@@ -1329,11 +1329,9 @@ def reply_message_cap(adapter: Any) -> Optional[int]:
     """How many messages one reply may take before its configured overflow action."""
     policy_reader = getattr(adapter, "reply_overflow_policy", None)
     policy = policy_reader() if callable(policy_reader) else "attach"
-    if policy == "delay":
-        return None
     limit_reader = getattr(adapter, "reply_message_limit", None)
     cap = limit_reader() if callable(limit_reader) else getattr(adapter, "MAX_SPLIT_MESSAGES", None)
-    if type(cap) is not int or cap <= 1 or (policy == "attach" and reply_document_sender(adapter) is None):
+    if type(cap) is not int or cap <= 1 or (policy in {"attach", "delay"} and reply_document_sender(adapter) is None):
         return None
     return cap
 
@@ -1361,7 +1359,10 @@ def _truncated_reply_text(adapter: Any, text: str, cap: int, metadata: Optional[
 
 
 class ReplyOverflowSendFailed(RuntimeError):
-    """The bounded truncate payload exhausted delivery without falling back to the full reply."""
+    """A bounded overflow action failed and must not fall back to uncapped messages.
+
+    Used by ``truncate`` delivery and by ``delay`` after its hard-cap attachment fails.
+    """
 
     def __init__(self, result: Any):
         super().__init__(getattr(result, "error", None) or "bounded long-reply delivery failed")
@@ -1374,7 +1375,12 @@ async def send_reply_overflow(adapter: Any, chat_id: str, text: str, *, reply_to
     policy_reader = getattr(adapter, "reply_overflow_policy", None)
     policy = policy_reader() if callable(policy_reader) else "attach"
     if policy != "truncate":
-        return await send_reply_as_file(adapter, chat_id, text, reply_to=reply_to, metadata=metadata)
+        ids = await send_reply_as_file(adapter, chat_id, text, reply_to=reply_to, metadata=metadata)
+        if ids is None and policy == "delay":
+            from gateway.platforms.base import SendResult
+            raise ReplyOverflowSendFailed(SendResult(
+                success=False, error="hard-cap attachment failed; uncapped fallback refused"))
+        return ids
     cap = reply_message_cap(adapter)
     if cap is None:
         return None

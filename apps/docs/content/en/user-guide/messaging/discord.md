@@ -408,9 +408,9 @@ group_sessions_per_user: true     # Isolate sessions per user in shared channels
 
 - `attach` uploads the complete response as a Markdown file.
 - `truncate` keeps at most `max_split_messages` searchable Discord messages and adds a localized `...(truncated)` line to the last one.
-- `delay` sends every message chunk. Hermes serializes the complete reply per channel or thread so another reply cannot interleave with it; different destinations remain concurrent. `discord.py` reads Discord's dynamic rate-limit headers and waits when the route bucket is exhausted.
+- `delay` sends searchable message chunks up to `max_split_messages`. Hermes serializes the complete reply per channel or thread so another reply cannot interleave with it; different destinations remain concurrent. `discord.py` reads Discord's dynamic rate-limit headers and waits when the route bucket is exhausted. If the reply would exceed the configured hard cap, Hermes uploads the complete Markdown response instead of flooding the channel.
 
-The threshold accepts integers from 2 through 100. Invalid values fall back to `8`; invalid policies fall back to `attach`.
+The threshold accepts integers from 2 through 100. With `delay`, choose a high emergency ceiling such as `100`; the default `8` will attach after eight messages. Invalid values fall back to `8`; invalid policies fall back to `attach`.
 
 #### `discord.require_mention`
 

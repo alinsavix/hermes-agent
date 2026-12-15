@@ -6,12 +6,12 @@ import pytest
 
 from gateway.config import PlatformConfig
 from gateway.platforms.base import SendResult
-from gateway.platforms.helpers import _file_result, _truncated_reply_text, reply_message_cap
+from gateway.platforms.helpers import _file_result, _truncated_reply_text, reply_message_cap, try_reply_file
 from gateway.stream_consumer import GatewayStreamConsumer, StreamConsumerConfig
 from plugins.platforms.discord.adapter import DiscordAdapter
 
 
-def test_delay_policy_uses_configured_threshold_but_disables_gateway_handoff():
+def test_delay_policy_uses_configured_threshold_as_hard_cap():
     adapter = DiscordAdapter(PlatformConfig(extra={
         "max_split_messages": 12,
         "long_reply_overflow": "delay",
@@ -19,7 +19,62 @@ def test_delay_policy_uses_configured_threshold_but_disables_gateway_handoff():
 
     assert adapter.reply_message_limit() == 12
     assert adapter.reply_overflow_policy() == "delay"
-    assert reply_message_cap(adapter) is None
+    assert reply_message_cap(adapter) == 12
+
+
+@pytest.mark.asyncio
+async def test_delay_policy_attaches_complete_reply_above_hard_cap(monkeypatch):
+    adapter = DiscordAdapter(PlatformConfig(extra={
+        "max_split_messages": 3,
+        "long_reply_overflow": "delay",
+    }))
+    adapter.MAX_MESSAGE_LENGTH = 80
+    upload = AsyncMock(return_value=["123"])
+    monkeypatch.setattr("gateway.platforms.helpers.send_reply_as_file", upload)
+
+    tried, result = await try_reply_file(adapter, "99", "searchable sentence. " * 80)
+
+    assert tried is True
+    assert result.success is True
+    assert result.raw_response == {"message_ids": ["123"], "sent_as_file": True}
+
+
+@pytest.mark.asyncio
+async def test_failed_delay_attachment_never_resumes_uncapped_messages(monkeypatch):
+    adapter = DiscordAdapter(PlatformConfig(extra={
+        "max_split_messages": 3,
+        "long_reply_overflow": "delay",
+    }))
+    adapter.MAX_MESSAGE_LENGTH = 80
+    monkeypatch.setattr("gateway.platforms.helpers.send_reply_as_file", AsyncMock(return_value=None))
+    uncapped_send = AsyncMock(return_value=SendResult(success=True, message_id="unexpected"))
+    adapter.send = uncapped_send  # type: ignore[method-assign]
+
+    result = await adapter._send_with_retry("99", "searchable sentence. " * 80)
+
+    assert result.success is False
+    uncapped_send.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_failed_streamed_delay_attachment_marks_uncertain_without_uncapped_resume(monkeypatch):
+    adapter = DiscordAdapter(PlatformConfig(extra={
+        "max_split_messages": 3,
+        "long_reply_overflow": "delay",
+    }))
+    adapter.MAX_MESSAGE_LENGTH = 80
+    monkeypatch.setattr("gateway.platforms.helpers.send_reply_as_file", AsyncMock(return_value=None))
+    uncapped_send = AsyncMock(return_value=SendResult(success=True, message_id="unexpected"))
+    adapter.send = uncapped_send  # type: ignore[method-assign]
+    original = "streamed searchable sentence. " * 80 + "UNCAPPED_STREAM_TAIL"
+    consumer = GatewayStreamConsumer(adapter, "99", config=StreamConsumerConfig(buffer_threshold=10**9))
+    consumer.on_delta(original)
+    consumer.finish(original)
+
+    await consumer.run()
+
+    uncapped_send.assert_not_awaited()
+    assert consumer.delivery_uncertain is True
 
 
 @pytest.mark.parametrize("value", [True, 1, 0, -4, "twelve", 101])
@@ -181,7 +236,7 @@ async def test_failed_truncate_handoff_stops_fallback_continuation_chunks():
     consumer._stream_ledger = "bounded source"
 
     async def fail_bounded(text):
-        consumer._truncate_delivery_failed = True
+        consumer._bounded_delivery_failed = True
         return False
 
     consumer._deliver_reply_file = fail_bounded  # type: ignore[method-assign]

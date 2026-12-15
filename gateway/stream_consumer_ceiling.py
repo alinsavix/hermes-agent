@@ -1,13 +1,15 @@
-"""Long-reply file handoff for GatewayStreamConsumer (#152012).
+"""Long-reply overflow handoff for GatewayStreamConsumer (#152012).
 
 A 415k-char reply once went out as 402 Telegram messages and the bot was flood-banned for
 minutes; cutting the reply short instead loses text. So an adapter with a per-reply cap
 (``MAX_SPLIT_MESSAGES``: Telegram, Discord) that can upload files never shows one reply as more
 messages than that. Once a reply needs more, the consumer stops opening messages for it, waits
-for the reply's complete final text, uploads the whole text as one file (``send_reply_as_file``),
-and only after the upload is confirmed deletes the messages it already posted for the reply
-(sealed heads, the live preview). A failed or impossible upload deletes nothing: the reply resumes
-as ordinary messages from where the chat left off, so no text is lost either way.
+for the reply's complete final text, applies the adapter's configured overflow action, and only
+after delivery is confirmed deletes messages it already posted for the reply (sealed heads, the
+live preview). The ordinary ``attach`` policy preserves its historical fail-open behavior: a failed
+upload deletes nothing and resumes as messages. Bounded ``truncate`` delivery and the emergency
+attachment above ``delay``'s hard cap fail closed and mark delivery uncertain instead; neither may
+resume as uncapped messages.
 
 The count spans every path that opens a message for one reply: sealed heads, the split-first
 send, the final edit and fallback continuations. A reply that is not streamed is handed off by the
@@ -29,7 +31,7 @@ logger = logging.getLogger("gateway.stream_consumer")
 
 
 class StreamCeilingMixin:
-    """Counts the messages one reply opens and hands an over-cap reply off as a file."""
+    """Counts messages opened by one reply and applies its configured over-cap action."""
 
     def _reset_ceiling(self) -> None:
         """Per-reply state; one reply is one stream segment."""
@@ -45,7 +47,7 @@ class StreamCeilingMixin:
         self._handoff_task: Optional[asyncio.Task] = None
         self._handoff_due = False  # the handoff began at the final: a cancel may still send the file
         self._handoff_tick: Any = None
-        self._truncate_delivery_failed = False
+        self._bounded_delivery_failed = False
 
     @property
     def _reply_cap(self) -> Optional[int]:
@@ -167,7 +169,7 @@ class StreamCeilingMixin:
                 metadata=dict(self.metadata or {}))
         except ReplyOverflowSendFailed as exc:
             logger.error("Bounded streamed long-reply delivery failed; refusing uncapped fallback: %s", exc)
-            self._truncate_delivery_failed = True
+            self._bounded_delivery_failed = True
             self._delivery_uncertain = True
             return False
         if ids is None:
@@ -202,7 +204,7 @@ class StreamCeilingMixin:
         final = self._handoff_final if self._handoff_final is not None else self._stream_ledger
         if await self._deliver_reply_file(self._clean_for_display(final)):
             return True
-        if self._truncate_delivery_failed:
+        if self._bounded_delivery_failed:
             return True
         return await self._resume_as_messages(final, tick, is_turn_final=True)
 
@@ -235,7 +237,7 @@ class StreamCeilingMixin:
             return
         tick = tick or SimpleNamespace(got_done=False, got_segment_break=True, update_visible=False)
         if not await self._deliver_reply_file(self._clean_for_display(self._stream_ledger)) \
-                and not self._truncate_delivery_failed:
+                and not self._bounded_delivery_failed:
             await self._resume_as_messages(self._stream_ledger, tick, is_turn_final=False)
 
     async def _ceiling_finish(self, tick: Any) -> bool:
@@ -276,6 +278,6 @@ class StreamCeilingMixin:
             return False
         whole = self._stream_ledger if self._turn_split_delivery and self._stream_ledger else text
         if not await self._deliver_reply_file(self._clean_for_display(whole)):
-            return self._truncate_delivery_failed
+            return self._bounded_delivery_failed
         self._fallback_final_send, self._fallback_prefix = False, ""
         return True
