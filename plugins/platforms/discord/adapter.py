@@ -1177,12 +1177,14 @@ from plugins.platforms.discord.adapter_vault_code import DiscordVaultCodeMixin, 
 
 
 def _serialize_channel_delivery(operation):
-    """Keep every multi-message reply contiguous within one Discord destination."""
+    """Keep one delay-policy send/edit burst contiguous within a Discord destination."""
     @wraps(operation)
     async def serialized(self, chat_id, *args, **kwargs):
         metadata = kwargs.get("metadata")
         if metadata is None and operation.__name__ == "send" and len(args) > 2:
             metadata = args[2]
+        if self.reply_overflow_policy() != "delay":
+            return await operation(self, chat_id, *args, **kwargs)
         async with self.reply_delivery_scope(chat_id, metadata):
             return await operation(self, chat_id, *args, **kwargs)
     return serialized
@@ -1235,7 +1237,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
 
     @asynccontextmanager
     async def reply_delivery_scope(self, chat_id: str, metadata: Optional[dict] = None):
-        """Re-entrant per-destination scope keeping one logical reply contiguous."""
+        """Re-entrant per-destination scope held for one send/edit call and all of its split chunks."""
         thread_id = metadata.get("thread_id") if isinstance(metadata, dict) else None
         target = str(thread_id or chat_id)
         key = (id(self), target)

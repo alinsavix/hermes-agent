@@ -275,6 +275,35 @@ async def test_concurrent_multichunk_replies_do_not_interleave_in_one_channel():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("policy", ["attach", "truncate"])
+async def test_non_delay_policies_do_not_serialize_concurrent_sends(policy):
+    adapter = DiscordAdapter(PlatformConfig(extra={"long_reply_overflow": policy}))
+    adapter.MAX_MESSAGE_LENGTH = 24
+    frames = []
+
+    async def send(**payload):
+        await asyncio.sleep(0)
+        frames.append(payload["content"])
+        return SimpleNamespace(id=len(frames))
+
+    async def record(reply_to, result, content, final, metadata=None):
+        return result
+
+    adapter._client = SimpleNamespace()
+    adapter._resolve_channel = AsyncMock(return_value=SimpleNamespace(send=send))
+    adapter._is_forum_parent = lambda channel: False  # type: ignore[method-assign]
+    adapter._record_response_async = record  # type: ignore[method-assign]
+
+    await asyncio.gather(
+        adapter.send("99", "A" * 120),
+        adapter.send("99", "B" * 120),
+    )
+
+    origins = [frame[0] for frame in frames]
+    assert origins == [value for _ in range(len(origins) // 2) for value in ("A", "B")]
+
+
+@pytest.mark.asyncio
 async def test_final_edit_continuations_do_not_interleave_with_a_send():
     adapter = DiscordAdapter(PlatformConfig(extra={"long_reply_overflow": "delay"}))
     adapter.MAX_MESSAGE_LENGTH = 24
@@ -314,7 +343,7 @@ async def test_final_edit_continuations_do_not_interleave_with_a_send():
 
 
 @pytest.mark.asyncio
-async def test_stream_consumers_hold_one_delivery_scope_for_their_whole_reply():
+async def test_delay_stream_consumers_release_scope_between_send_calls():
     adapter = DiscordAdapter(PlatformConfig(extra={"long_reply_overflow": "delay"}))
     frames = []
 
@@ -345,7 +374,47 @@ async def test_stream_consumers_hold_one_delivery_scope_for_their_whole_reply():
     await asyncio.gather(consumer("A").run(), consumer("B").run())
 
     origins = [frame[0] for frame in frames]
-    assert origins == ["A", "A", "B", "B"] or origins == ["B", "B", "A", "A"]
+    assert origins == ["A", "B", "A", "B"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("metadata", [
+    {"is_approval_prompt": True, "_interim_send": True},
+    {"_interim_send": True, "non_conversational": True},
+    {"non_conversational": True, "silent": True},
+], ids=["approval", "clarify-interim", "progress"])
+async def test_active_delay_stream_does_not_block_control_send(metadata):
+    adapter = DiscordAdapter(PlatformConfig(extra={"long_reply_overflow": "delay"}))
+    started, release = asyncio.Event(), asyncio.Event()
+    frames = []
+
+    async def send(**payload):
+        frames.append(payload["content"])
+        return SimpleNamespace(id=len(frames))
+
+    async def record(reply_to, result, content, final, metadata=None):
+        return result
+
+    adapter._client = SimpleNamespace()
+    adapter._resolve_channel = AsyncMock(return_value=SimpleNamespace(send=send))
+    adapter._is_forum_parent = lambda channel: False  # type: ignore[method-assign]
+    adapter._record_response_async = record  # type: ignore[method-assign]
+    consumer = GatewayStreamConsumer(adapter, "99")
+
+    async def waiting_turn():
+        started.set()
+        await release.wait()
+
+    consumer._run_loop = waiting_turn  # type: ignore[method-assign]
+    stream_task = asyncio.create_task(consumer.run())
+    await started.wait()
+    try:
+        result = await asyncio.wait_for(adapter.send("99", "control message", metadata=metadata), 0.1)
+        assert result.success
+        assert frames == ["control message"]
+    finally:
+        release.set()
+        await stream_task
 
 
 @pytest.mark.asyncio

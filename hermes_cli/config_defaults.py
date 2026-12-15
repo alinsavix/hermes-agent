@@ -1546,8 +1546,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "max_attachment_bytes": 33554432,
         # Long replies above this many Discord messages use long_reply_overflow. Values 2..100.
         "max_split_messages": 8,
-        # attach: full Markdown file; truncate: bounded searchable messages; delay: send searchable
-        # chunks contiguously up to the cap, then attach as a hard flood-safety fallback.
+        # attach: full Markdown file; truncate: bounded searchable messages; delay: send each split
+        # burst contiguously up to the cap, then attach as a hard flood-safety fallback.
         "long_reply_overflow": "attach",
         # Mention allowed users on approval prompts so owners notice them in shared channels. Env:
         # DISCORD_APPROVAL_MENTIONS.
