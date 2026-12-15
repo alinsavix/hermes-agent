@@ -1176,17 +1176,21 @@ from plugins.platforms.discord.adapter_reactions import DiscordReactionsMixin
 from plugins.platforms.discord.adapter_vault_code import DiscordVaultCodeMixin, build_vault_code_view
 
 
+async def _run_channel_delivery(adapter, operation, chat_id, args, kwargs):
+    metadata = kwargs.get("metadata")
+    if metadata is None and operation.__name__ == "send" and len(args) > 2:
+        metadata = args[2]
+    if adapter.reply_overflow_policy() != "delay":
+        return await operation(adapter, chat_id, *args, **kwargs)
+    async with adapter.reply_delivery_scope(chat_id, metadata):
+        return await operation(adapter, chat_id, *args, **kwargs)
+
+
 def _serialize_channel_delivery(operation):
     """Keep one delay-policy send/edit burst contiguous within a Discord destination."""
     @wraps(operation)
     async def serialized(self, chat_id, *args, **kwargs):
-        metadata = kwargs.get("metadata")
-        if metadata is None and operation.__name__ == "send" and len(args) > 2:
-            metadata = args[2]
-        if self.reply_overflow_policy() != "delay":
-            return await operation(self, chat_id, *args, **kwargs)
-        async with self.reply_delivery_scope(chat_id, metadata):
-            return await operation(self, chat_id, *args, **kwargs)
+        return await _run_channel_delivery(self, operation, chat_id, args, kwargs)
     return serialized
 
 
@@ -1224,7 +1228,11 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
         cached = getattr(self, "_reply_overflow_policy_value", None)
         if cached is not None:
             return cached
-        extra = self.config.extra if isinstance(self.config.extra, dict) else {}
+        config = getattr(self, "config", None)
+        if config is None:
+            return "attach"
+        raw_extra = getattr(config, "extra", None)
+        extra = raw_extra if isinstance(raw_extra, dict) else {}
         raw = extra.get("long_reply_overflow", "attach")
         policy = str(raw).strip().lower()
         if policy not in {"attach", "truncate", "delay"}:
