@@ -2927,10 +2927,10 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
                 # Content shrank under the cap: clear saturation state so dedup can't mask a real edit.
                 self._last_overflow_preview.pop(_preview_key, None)
             try:
-                edit_kwargs: dict[str, Any] = {"content": formatted}
-                if self._suppress_link_previews:
-                    edit_kwargs["suppress"] = True
-                await msg.edit(**edit_kwargs)
+                # ``get_partial_message`` returns discord.PartialMessage, whose ``edit`` does not
+                # accept Message.edit's ``suppress=`` keyword. Initial sends set SUPPRESS_EMBEDS;
+                # content-only edits preserve that flag.
+                await msg.edit(content=formatted)
                 if _saturated_preview:
                     self._last_overflow_preview[_preview_key] = formatted
             except Exception as edit_err:
@@ -2942,10 +2942,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
                     if self._last_overflow_preview.get(_preview_key) == truncated:
                         # Saturated-preview dedup (see pre-flight path above).
                         return SendResult(success=True, message_id=message_id)
-                    edit_kwargs: dict[str, Any] = {"content": truncated}
-                    if self._suppress_link_previews:
-                        edit_kwargs["suppress"] = True
-                    await msg.edit(**edit_kwargs)
+                    await msg.edit(content=truncated)
                     self._last_overflow_preview[_preview_key] = truncated
                 else:
                     raise
@@ -2985,16 +2982,10 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
         chunks = self.truncate_message(formatted, self.MAX_MESSAGE_LENGTH)
         if len(chunks) <= 1:
             # Defensive: pre-flight should guarantee >1 chunk; otherwise edit normally.
-            edit_kwargs: dict[str, Any] = {"content": chunks[0] if chunks else formatted}
-            if self._suppress_link_previews:
-                edit_kwargs["suppress"] = True
-            await msg.edit(**edit_kwargs)
+            await msg.edit(content=chunks[0] if chunks else formatted)
             return SendResult(success=True, message_id=message_id)
         try:
-            edit_kwargs: dict[str, Any] = {"content": chunks[0]}
-            if self._suppress_link_previews:
-                edit_kwargs["suppress"] = True
-            await msg.edit(**edit_kwargs)
+            await msg.edit(content=chunks[0])
         except Exception as e:
             logger.error(
                 "[%s] Overflow split: first-chunk edit failed: %s", self.name, e, exc_info=True,

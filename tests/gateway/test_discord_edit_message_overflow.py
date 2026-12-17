@@ -106,17 +106,22 @@ class TestEditMessageHappyPath:
         assert sends == []  # no continuations for a short edit
 
     @pytest.mark.asyncio
-    async def test_short_edit_suppresses_embeds_when_link_preview_config_is_enabled(self):
+    async def test_short_partial_edit_preserves_send_time_suppression_without_unsupported_kwarg(self):
         adapter = DiscordAdapter(
             PlatformConfig(enabled=True, token="***", extra={"suppress_link_previews": True})
         )
-        msg = SimpleNamespace(id=42, edit=AsyncMock())
+        edits = []
+
+        async def partial_edit(*, content):
+            edits.append(content)
+
+        msg = SimpleNamespace(id=42, edit=partial_edit)
         _channel, _sends = _wire_channel(adapter, original_msg=msg)
 
         result = await adapter.edit_message("555", "42", "https://example.com")
 
         assert result.success is True
-        assert msg.edit.await_args.kwargs["suppress"] is True
+        assert edits == ["https://example.com"]
 
 
 # --------------------------------------------------------------------------- #
@@ -313,13 +318,19 @@ class TestPartialMessageContinuationReferences:
     @pytest.mark.asyncio
     async def test_continuations_threaded_with_ids_built_reference(self):
         adapter = _make_adapter()
-        partial = SimpleNamespace(id=42, edit=AsyncMock())  # no to_reference
+        edits = []
+
+        async def partial_edit(*, content):
+            edits.append(content)
+
+        partial = SimpleNamespace(id=42, edit=partial_edit)  # no to_reference
         _channel, sends = _wire_channel(adapter, original_msg=partial)
 
         long_text = "chunk alpha " * 600  # > MAX_MESSAGE_LENGTH
         result = await adapter.edit_message("555", "42", long_text, finalize=True)
 
         assert result.success is True
+        assert len(edits) == 1
         assert len(sends) >= 1, "overflow should send continuations"
         for call in sends:
             assert call["reference"] is not None, (
