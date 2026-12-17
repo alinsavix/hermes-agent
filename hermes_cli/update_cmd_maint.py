@@ -31,9 +31,25 @@ def _prepare_updated_checkout(project_root: Path, *, desktop: bool) -> None:
 
 _PRE_UPDATE_SNAPSHOT_KEEP = 1
 
-# Per-file cap for the quick snapshot (larger files skipped with a warning): it protects
+# Default per-file cap for the quick snapshot (larger files skipped with a warning): it protects
 # small hard-to-regenerate state, not a multi-GB state.db (24 GB cost ~60s + 24 GB/update).
 _PRE_UPDATE_SNAPSHOT_MAX_FILE_SIZE = 1 << 30  # 1 GiB
+
+
+def _resolve_pre_update_snapshot_max_file_size() -> Optional[int]:
+    """Configured quick-snapshot per-file cap in bytes; ``None`` means uncapped."""
+    raw = _load_updates_cfg().get("pre_update_snapshot_max_mb", 1024)
+    if isinstance(raw, bool) or not isinstance(raw, (int, str)):
+        return _PRE_UPDATE_SNAPSHOT_MAX_FILE_SIZE
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        return _PRE_UPDATE_SNAPSHOT_MAX_FILE_SIZE
+    if value < 0:
+        return _PRE_UPDATE_SNAPSHOT_MAX_FILE_SIZE
+    if value == 0:
+        return None
+    return value << 20
 
 #: Reinstalling through the official installer swaps in a Python whose SQLite is safe; the
 #: one-liner differs per OS (mirrors ``uninstall._REINSTALL_HINT``). windows -> command
@@ -875,8 +891,9 @@ def _run_quick_snapshots() -> Optional[str]:
         keep = max(1, int(_load_updates_cfg().get("backup_keep", _PRE_UPDATE_SNAPSHOT_KEEP)))
     except (TypeError, ValueError):
         keep = _PRE_UPDATE_SNAPSHOT_KEEP
+    max_file_size = _resolve_pre_update_snapshot_max_file_size()
     snapshot_id = create_quick_snapshot(
-        label="pre-update", keep=keep, max_file_size=_PRE_UPDATE_SNAPSHOT_MAX_FILE_SIZE,
+        label="pre-update", keep=keep, max_file_size=max_file_size,
     )
     if snapshot_id:
         _verify_state_db_after_snapshot(snapshot_id)
@@ -887,7 +904,7 @@ def _run_quick_snapshots() -> Optional[str]:
     with _best_effort('Sibling profile snapshots failed: %s'):
         from hermes_cli.backup import create_pre_update_snapshots_all_profiles
         _sibling_snaps = create_pre_update_snapshots_all_profiles(
-            keep=keep, max_file_size=_PRE_UPDATE_SNAPSHOT_MAX_FILE_SIZE,
+            keep=keep, max_file_size=max_file_size,
         )
         if _sibling_snaps:
             print("◆ Sibling profile snapshot(s): " + ", ".join(sorted(_sibling_snaps)))
@@ -955,7 +972,8 @@ def _run_pre_update_backup(args) -> Optional[str]:
     """Run the pre-update backup; return the quick-snapshot id (None when off/failed). Never raises.
 
     ``off`` — nothing. ``quick`` (default) — snapshot of critical small files under
-    ``state-snapshots/``, files over 1 GiB skipped so a bloated state.db can't stall the update.
+    ``state-snapshots/``, files over ``updates.pre_update_snapshot_max_mb`` skipped so a bloated
+    state.db can't stall the update (default 1 GiB; 0 disables the copy cap).
     ``full`` — quick snapshot PLUS a zip of HERMES_HOME under ``backups/`` (``hermes import``).
 
     Explicit user opt-out is honored fully. See #34600.

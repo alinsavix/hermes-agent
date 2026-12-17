@@ -2344,6 +2344,10 @@ updates:
   #   off   - no backup
   # pre_update_backup: quick
 
+  # Quick-snapshot per-file cap in MiB. 0 disables the cap. Raising this can make every
+  # update slower and multiply state-snapshot disk usage by backup_keep.
+  pre_update_snapshot_max_mb: 1024
+
   # Number of pre-update backup zips to retain.
   backup_keep: 5
 

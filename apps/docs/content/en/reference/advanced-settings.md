@@ -65,6 +65,7 @@ The second command changes the number of saved output files per job. Use `hermes
 | `computer_use.ax_max_elements` | `200` | Bound the number of accessibility elements in a capture. |
 | `computer_use.capture_after_mode` | `"som"` | For a follow-up capture, `som` shows numbered elements and `vision` returns pixels alone. |
 | `computer_use.max_image_dimension` | `1456` | Limit the longest screenshot edge in pixels. Zero disables resizing. |
+| `updates.pre_update_snapshot_max_mb` | `1024` | Quick-snapshot per-file cap in MiB. Zero disables the cap. |
 | `updates.refresh_cua_driver` | `true` | Allow the updater to refresh the computer-control driver on supported installs. |
 
 ## Terminal and message display

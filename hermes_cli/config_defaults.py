@@ -2310,6 +2310,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # bloated state.db) are skipped with a warning so the snapshot stays fast. This is the #48200
         # (wrong-path wipe) safety net.
         "pre_update_backup": "quick",
+        # Per-file cap for quick snapshots, in MiB. 0 disables the cap. This does not change the
+        # separate 1 GiB bound used by the post-snapshot live-database integrity probe.
+        "pre_update_snapshot_max_mb": 1024,
         # Full backup zips to retain (older pruned after each success; floored to 1 so the newest is
         # always kept). The quick snapshot always keeps exactly 1.
         "backup_keep": 5,
