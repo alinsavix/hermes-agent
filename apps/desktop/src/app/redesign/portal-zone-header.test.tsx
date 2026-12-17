@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
-import { afterEach, beforeAll, expect, it } from 'vitest'
+import { afterEach, beforeAll, expect, it, vi } from 'vitest'
 
 import { WorkspacePageHeaderHostContext } from '@/app/contrib/workspace-page-header'
 import { $workspaceIsPage } from '@/app/routes'
@@ -10,10 +10,11 @@ import { $narrowOverlayPaneIds } from '@/components/pane-shell/narrow-overlay-st
 import { group, split } from '@/components/pane-shell/tree/model'
 import { TreeGroup } from '@/components/pane-shell/tree/renderer/tree-group'
 import { provideZoneHeader } from '@/components/pane-shell/tree/renderer/zone-header-provider'
-import { $hiddenTreePanes, $layoutTree, $narrowViewport } from '@/components/pane-shell/tree/store'
+import { $hiddenTreePanes, $layoutTree, $narrowViewport, $newSessionTabAction } from '@/components/pane-shell/tree/store'
 import { registry } from '@/contrib/registry'
 import type { HermesConnection } from '@/global'
 import { en } from '@/i18n/en'
+import { $simpleChatChipHosts } from '@/lib/simple-chat-chip-host'
 import { setInterfaceMode } from '@/store/interface-mode'
 import {
   $sidebarOpen,
@@ -45,7 +46,7 @@ const panes = () => {
       area: 'panes',
       id: 'workspace',
       title: 'My chat',
-      data: { placement: 'main', newTab: () => {} },
+      data: { placement: 'main' },
       render: () => null
     }),
     registry.register({ area: 'panes', id: 'test-tool', title: 'Tool', data: { placement: 'main' }, render: () => null })
@@ -57,6 +58,7 @@ const panes = () => {
 afterEach(() => {
   cleanup()
   $connection.set(null)
+  $newSessionTabAction.set(null)
   $widthClass.set('wide')
   $narrowViewport.set(false)
   $workspaceIsPage.set(false)
@@ -79,10 +81,12 @@ function renderZone(node = group(['workspace'], { id: 'main' })) {
 
 const header = (container: HTMLElement) => container.querySelector<HTMLElement>('[data-panel-header]')
 
-it('Engineer mode: the chat bar is a 48px in-flow row with the chat tab strip, no "+" button, and top-right controls', () => {
+it('Engineer mode: the chat bar is a 48px in-flow row with the chat tab strip, a + that opens a chat tab, and top-right controls', () => {
   const dispose = panes()
+  const openTab = vi.fn()
   $shellChoice.set(true)
   setInterfaceMode('advanced')
+  $newSessionTabAction.set(openTab)
 
   try {
     const { container } = renderZone()
@@ -91,7 +95,10 @@ it('Engineer mode: the chat bar is a 48px in-flow row with the chat tab strip, n
     // The lone chat tab now lives in the bar (the band pill is gone).
     expect(screen.getByRole('tab', { name: /My chat/ })).toBeTruthy()
     expect(container.querySelector('[data-slot="portal-chat-bar-tools"]')).not.toBeNull()
-    expect(screen.queryByRole('button', { name: /New (session )?tab/ })).toBeNull()
+    // The bar's "+" mints another chat tab (the strip's own action, openNewSessionTab).
+    const newTab = screen.getByRole('button', { name: /New (chat|session) tab/ })
+    fireEvent.click(newTab)
+    expect(openTab).toHaveBeenCalledTimes(1)
 
     // The strip is window-drag chrome (tabs and tools carve themselves out); the tablist keeps
     // inheriting that region so the bar's empty space, gaps and vertical padding move the window.
@@ -110,7 +117,7 @@ it('Simple mode: hides the 48px chat bar and keeps only the floating right-sideb
   setInterfaceMode('simple')
 
   try {
-    const { container } = renderZone()
+    const { container, unmount } = renderZone()
 
     expect(header(container)).toBeNull()
     expect(screen.queryByRole('tab', { name: /My chat/ })).toBeNull()
@@ -125,6 +132,12 @@ it('Simple mode: hides the 48px chat bar and keeps only the floating right-sideb
     for (const toggle of wrap.querySelectorAll('.portal-simple-panel-toggle')) {
       expect(toggle.className).toContain('[-webkit-app-region:no-drag]')
     }
+
+    // The band publishes its chip slot for as long as it is up: that is how the chat chip docks.
+    const slot = wrap.querySelector<HTMLElement>('[data-slot="portal-simple-chip-host"]')!
+    expect($simpleChatChipHosts.get()[slot.id]).toBe(slot)
+    unmount()
+    expect($simpleChatChipHosts.get()[slot.id]).toBeUndefined()
   } finally {
     dispose()
   }
@@ -1039,6 +1052,56 @@ it.each([
     $hiddenTreePanes.set(new Set())
     $layoutTree.set(null)
     disposeTools()
+    dispose()
+  }
+})
+
+it('Simple mode: a page or plugin workspace tab keeps the right-sidebar toggle in its zone; a tool zone does not', () => {
+  const pagePane = 'route-tile:/capabilities'
+  const pluginPane = 'plugin-workspace:probe:board'
+  const dispose = panes()
+
+  const disposeExtra = [pagePane, pluginPane].map(id =>
+    registry.register({ area: 'panes', data: { placement: 'main' }, id, render: () => null, title: id })
+  )
+
+  $shellChoice.set(true)
+  setInterfaceMode('simple')
+  const toggle = () => screen.queryByRole('button', { name: en.titlebar.showRightSidebar })
+
+  try {
+    // A page tabbed into the chat's own zone and selected: the chat's floating toggle goes with the
+    // chat, so the zone's strip carries it.
+    renderZone(group(['workspace', pagePane], { active: pagePane, id: 'main' }))
+    expect(toggle()).not.toBeNull()
+    cleanup()
+
+    // A plugin workspace in a zone whose tabs are hidden: the floating band carries it.
+    renderZone(group([pluginPane, pagePane], { active: pluginPane, id: 'plugin', tabStrip: 'never' }))
+    expect(globalThis.document.querySelector('[data-slot="portal-simple-panel-toggle"]')).not.toBeNull()
+    expect(toggle()).not.toBeNull()
+    cleanup()
+
+    renderZone(group(['test-tool', 'workspace'], { active: 'test-tool', id: 'tools' }))
+    expect(toggle()).toBeNull()
+    cleanup()
+
+    // A narrow touch window trades the chat zone's strip for the compact tab picker.
+    const origMatchMedia = window.matchMedia
+
+    window.matchMedia = (() => ({ addEventListener: () => {}, matches: true, removeEventListener: () => {} })) as unknown as typeof window.matchMedia
+    globalThis.document.documentElement.dataset.hermesDesktopHost = 'browser'
+    $narrowViewport.set(true)
+
+    try {
+      const { container } = renderZone(group(['workspace', pagePane], { active: pagePane, id: 'main' }))
+      expect(container.querySelector('[data-slot="compact-tab-picker"]')).not.toBeNull()
+      expect(toggle()).not.toBeNull()
+    } finally {
+      window.matchMedia = origMatchMedia
+    }
+  } finally {
+    act(() => disposeExtra.forEach(dispose => dispose()))
     dispose()
   }
 })
